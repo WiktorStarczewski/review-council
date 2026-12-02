@@ -30,6 +30,7 @@ PROMPT_BASE_TOKENS = 11_100
 PROMPT_TOKENS_PER_READ = 151
 PROJECTION_HEADROOM_PERCENT = 10
 INDEX_READ_BYTES = 16 * 1024
+INSTRUCTION_BASELINE_BYTES = 18_500
 HEX_RUN = re.compile(rb'[0-9a-f]{32,}')
 IDENTITY_LINE = re.compile(
     rb'(?:[0-9]+\. )?(?:Required source range: |Patch-proven source range: |Required source segment '
@@ -115,16 +116,24 @@ def read_tokens(size, kind):
     return size / rate + CONTEXT_READ_TOKENS + CONTEXT_STAGE_TURN_TOKENS + PROMPT_TOKENS_PER_READ
 
 
-def fixed_context_tokens():
+def extra_instruction_tokens(instruction_bytes=0):
+    """Prompt tokens added by applicable instructions beyond the calibrated baseline."""
+    extra_bytes = max(0, instruction_bytes - INSTRUCTION_BASELINE_BYTES)
+    return math.ceil(extra_bytes / PROMPT_BYTES_PER_TOKEN) if extra_bytes else 0
+
+
+def fixed_context_tokens(instruction_bytes=0):
     """The cost every assignment carries: the base context, the prompt and the evidence index."""
-    return (CONTEXT_BASE_TOKENS + PROMPT_BASE_TOKENS + read_tokens(INDEX_READ_BYTES, 'patch'))
+    return (CONTEXT_BASE_TOKENS + PROMPT_BASE_TOKENS + read_tokens(INDEX_READ_BYTES, 'patch')
+            + extra_instruction_tokens(instruction_bytes))
 
 
-def projected_context_tokens(patch_reads, packet_reads, segment_reads, headroom=True):
+def projected_context_tokens(patch_reads, packet_reads, segment_reads, headroom=True,
+                             instruction_bytes=0):
     """Tokens an assignment holds before review, from the byte size of each prepared read: patch
     chunks or windows, source packets and required source segments. Every read is counted as its
     own turn, an upper bound on the grouped turns the stager plans."""
-    total = fixed_context_tokens()
+    total = fixed_context_tokens(instruction_bytes)
     total += sum(read_tokens(size, 'patch') for size in patch_reads)
     total += sum(read_tokens(size, 'packet') for size in packet_reads)
     total += sum(read_tokens(size, 'segment') for size in segment_reads)

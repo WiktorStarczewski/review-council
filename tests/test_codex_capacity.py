@@ -154,6 +154,25 @@ class CapacityTests(unittest.TestCase):
                 self.assertEqual(verdict[0], 'unknown', verdict)
                 self.assertTrue(verdict[1])
 
+    def test_extra_instruction_tokens_count_bytes_above_baseline(self):
+        spec = importlib.util.spec_from_file_location(
+            'context_budget', Path(HELPER).with_name('context_budget.py'))
+        budget = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(budget)
+
+        baseline = budget.INSTRUCTION_BASELINE_BYTES
+        base_fixed = budget.fixed_context_tokens()
+        self.assertEqual(budget.extra_instruction_tokens(0), 0)
+        self.assertEqual(budget.extra_instruction_tokens(baseline), 0)
+        self.assertEqual(budget.fixed_context_tokens(baseline), base_fixed)
+        over = budget.extra_instruction_tokens(baseline + 3000)
+        self.assertEqual(over, 1000)
+        self.assertEqual(budget.fixed_context_tokens(baseline + 3000), base_fixed + 1000)
+        base_projected = budget.projected_context_tokens([100], [200], [300])
+        over_projected = budget.projected_context_tokens(
+            [100], [200], [300], instruction_bytes=baseline + 3000)
+        self.assertGreater(over_projected, base_projected + 1000)
+
 
 if __name__ == '__main__':
     unittest.main()

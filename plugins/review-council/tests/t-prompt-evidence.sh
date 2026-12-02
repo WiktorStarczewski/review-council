@@ -722,3 +722,112 @@ PY
       "$(find "$S" -maxdepth 1 -name '.rev-evidence-fragment.*' | wc -l | tr -d ' ')" 0
   )
 }
+
+test_claude_instructions_and_vacuity_prompt() {
+  ( local ROOT="$T/claude-prompt-repo" S="$T/claude-prompt-session"
+    mkrepo "$ROOT"
+    mkdir -p "$ROOT/.claude" "$ROOT/src" "$ROOT/other" "$ROOT/docs" "$S"
+    printf 'Root agents rule.\n' > "$ROOT/AGENTS.md"
+    printf 'Root claude rule.\n' > "$ROOT/CLAUDE.md"
+    printf 'Dot claude rule.\n' > "$ROOT/.claude/CLAUDE.md"
+    printf '{}\n' > "$ROOT/.claude/hooks.json"
+    printf 'Src claude rule.\n' > "$ROOT/src/CLAUDE.md"
+    printf 'Other claude rule.\n' > "$ROOT/other/CLAUDE.md"
+    printf 'Shared docs rule.\n' > "$ROOT/docs/shared.md"
+    printf 'export const x = 1;\n' > "$ROOT/src/a.ts"
+    git -C "$ROOT" add . && git -C "$ROOT" commit -qm "init rules" || return
+    local base; base=$(git -C "$ROOT" rev-parse HEAD)
+    printf 'export const x = 2;\n' > "$ROOT/src/a.ts"
+    printf '{"v":1}\n' > "$ROOT/.claude/hooks.json"
+    printf "REV_BASE='%s'\nREV_BRANCH='feature'\nREV_DEFAULT='main'\nREV_ROOT='%s'\nREV_SCOPE='branch'\n" \
+      "$base" "$ROOT" > "$S/scope.env"
+    printf '.claude/hooks.json\nsrc/a.ts\n' > "$S/files.txt"
+    : > "$S/untracked.txt"
+    printf '%s\n' '{"seats":[{"seat":"sol","adapter":"codex"},{"seat":"terra","adapter":"codex"},{"seat":"opus","adapter":"claude"},{"seat":"sonnet","adapter":"claude"}]}' > "$S/roster.json"
+
+    local legacy_prompt
+    legacy_prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1 sol correctness legacy-claude --vacuity) || return
+    assert_grep "legacy prompt embeds root AGENTS.md" "$legacy_prompt" '^Root agents rule\.$'
+    assert_grep "legacy prompt embeds root CLAUDE.md" "$legacy_prompt" '^Root claude rule\.$'
+    assert_grep "legacy prompt embeds .claude/CLAUDE.md" "$legacy_prompt" '^Dot claude rule\.$'
+    assert_grep "legacy prompt embeds scoped src/CLAUDE.md" "$legacy_prompt" '^Src claude rule\.$'
+    assert_nogrep "legacy prompt omits unreached other/CLAUDE.md" "$legacy_prompt" 'Other claude rule\.'
+    assert_grep "legacy prompt warns against inline comment rule excuses" "$legacy_prompt" \
+      'do not accept inline comments, TODOs, or merge-conflict annotations'
+    assert_grep "vacuity prompt warns about mock prop mismatches" "$legacy_prompt" \
+      'a mock component or helper reading a prop or parameter name that the real component does not accept or pass'
+
+    # Deduplicate CLAUDE.md -> AGENTS.md and follow safe in-repo relative symlink.
+    rm "$ROOT/CLAUDE.md" "$ROOT/src/CLAUDE.md"
+    ln -s AGENTS.md "$ROOT/CLAUDE.md"
+    ln -s ../docs/shared.md "$ROOT/src/CLAUDE.md"
+    local sym_prompt manifest ev_prompt
+    sym_prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 2 sol correctness sym-claude) || return
+    assert_nogrep "deduplicated CLAUDE.md header is omitted" "$sym_prompt" '^### `CLAUDE\.md`$'
+    assert_grep "safe relative symlink target content is embedded" "$sym_prompt" '^Shared docs rule\.$'
+
+    manifest=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 3 \
+      --phase risk --assignment sol=correctness-boundaries --assignment terra=security-state-api \
+      --assignment opus=concurrency-resources-performance --assignment sonnet=tests-observability-maintenance-regression) || return
+    ev_prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 3 sol correctness-boundaries ev-claude --evidence "$manifest") || return
+    assert_grep "evidence prompt embeds .claude/CLAUDE.md" "$ev_prompt" '^Dot claude rule\.$'
+    assert_grep "evidence prompt embeds safe symlinked rule" "$ev_prompt" '^Shared docs rule\.$'
+    assert_grep "evidence prompt warns against inline comment rule excuses" "$ev_prompt" \
+      'do not accept inline comments, TODOs, or merge-conflict annotations'
+
+    # Reject unsafe symlinks and symlinked ancestors in legacy prompt collector.
+    printf 'OUTSIDE\n' > "$T/outside-legacy.md"
+    local target
+    for target in "$T/outside-legacy.md" "../../outside-legacy.md" "missing.md" "docs/"; do
+      rm -f "$ROOT/src/CLAUDE.md"
+      ln -s "$target" "$ROOT/src/CLAUDE.md"
+      if "$SCRIPTS/rev-prompt.sh" "$S" 4 sol correctness bad-sym >"$T/bad.out" 2>"$T/bad.err"; then
+        fail "legacy collector rejects unsafe symlink $target" "unexpected exit 0"
+      else
+        assert_grep "legacy collector error names regular file violation for $target" \
+          "$T/bad.err" 'repository instruction is not a regular file:'
+      fi
+    done
+
+    ln -s loop.md "$ROOT/loop-a.md"
+    rm -f "$ROOT/src/CLAUDE.md"
+    ln -s ../loop-a.md "$ROOT/src/CLAUDE.md"
+    ln -sf src/CLAUDE.md "$ROOT/loop.md"
+    if "$SCRIPTS/rev-prompt.sh" "$S" 5 sol correctness bad-cycle >"$T/cycle.out" 2>"$T/cycle.err"; then
+      fail "legacy collector rejects cyclic symlink" "unexpected exit 0"
+    else
+      assert_grep "legacy collector rejects cyclic symlink" "$T/cycle.err" \
+        'repository instruction is not a regular file:'
+    fi
+
+    rm -f "$ROOT/src/CLAUDE.md" && printf 'ok\n' > "$ROOT/src/CLAUDE.md"
+    mkdir -p "$ROOT/real_claude" && printf 'escaped\n' > "$ROOT/real_claude/CLAUDE.md"
+    rm -rf "$ROOT/.claude" && ln -s real_claude "$ROOT/.claude"
+    if "$SCRIPTS/rev-prompt.sh" "$S" 6 sol correctness bad-ancestor >"$T/anc.out" 2>"$T/anc.err"; then
+      fail "legacy collector rejects symlinked .claude ancestor" "unexpected exit 0"
+    else
+      assert_grep "legacy collector reports redirected ancestor" "$T/anc.err" \
+        'redirected repository instruction ancestor:'
+    fi
+
+    # Restore valid .claude and verify linkdir/../AGENTS.md and symlinked changed subdirs fail closed.
+    rm -f "$ROOT/.claude" && mkdir -p "$ROOT/.claude" && printf 'Dot claude rule.\n' > "$ROOT/.claude/CLAUDE.md"
+    ln -s "$T" "$ROOT/linkdir"
+    rm -f "$ROOT/CLAUDE.md" && ln -s 'linkdir/../AGENTS.md' "$ROOT/CLAUDE.md"
+    if "$SCRIPTS/rev-prompt.sh" "$S" 7 sol correctness bad-dotdot >"$T/dotdot.out" 2>"$T/dotdot.err"; then
+      fail "legacy collector rejects symlinked intermediate dir before .." "unexpected exit 0"
+    else
+      assert_grep "legacy collector catches linkdir/.. bypass" "$T/dotdot.err" \
+        'redirected repository instruction ancestor:'
+    fi
+    rm -f "$ROOT/CLAUDE.md" "$ROOT/linkdir" && printf 'Root claude rule.\n' > "$ROOT/CLAUDE.md"
+    ln -s src "$ROOT/sym_src"
+    printf 'sym_src/a.ts\n' > "$S/files.txt"
+    if "$SCRIPTS/rev-prompt.sh" "$S" 8 sol correctness bad-changed-dir >"$T/cdir.out" 2>"$T/cdir.err"; then
+      fail "legacy collector rejects symlinked changed subdir with CLAUDE.md" "unexpected exit 0"
+    else
+      assert_grep "legacy collector fails closed on symlinked changed subdir" "$T/cdir.err" \
+        'redirected repository instruction ancestor:'
+    fi
+  )
+}

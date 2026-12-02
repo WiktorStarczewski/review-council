@@ -185,6 +185,26 @@ def render(data, date):
             taken_rows.append(f"- **{title}** · {location} · {commit}")
             taken_details.append(f"{index + 1}. **{title}** Chosen: {chosen} Why: {why}")
 
+    rejected_list = data.get("rejected_findings")
+    rejected_rows = []
+    if rejected_list is not None:
+        require(isinstance(rejected_list, list), "rejected_findings must be a list")
+        require(len(rejected_list) == rejected,
+                "rejected_findings length must match rejected count")
+        for index, item in enumerate(rejected_list):
+            field = f"rejected_findings[{index}]"
+            require(isinstance(item, dict), f"{field} must be an object")
+            finding = prose(item.get("finding"), f"{field}.finding")
+            require("**" not in finding, f"{field}.finding contains a Markdown delimiter")
+            reason = prose(item.get("reason"), f"{field}.reason")
+            location_value = item.get("location")
+            if location_value is not None:
+                location = link(location_value, f"{field}.location", code=True,
+                                pattern=BLOB_URL, kind="SHA-pinned blob")
+                rejected_rows.append(f"- **{finding}** · {location} — {reason}")
+            else:
+                rejected_rows.append(f"- **{finding}** — {reason}")
+
     fix_rows = []
     commit_identities = []
     for index, fix in enumerate(fixes):
@@ -221,6 +241,17 @@ def render(data, date):
         taken_details = ["No decisions were taken."]
     if not fix_rows:
         fix_rows = ["| - | No fixes required | - |"]
+    if not rejected_rows:
+        rejected_rows = ["- None."]
+    rejected_section = [] if rejected_list is None else [
+        "<details>",
+        f"<summary>Rejected ({len(rejected_list)})</summary>",
+        "",
+        *rejected_rows,
+        "",
+        "</details>",
+        "",
+    ]
     taken_phrase = f"{taken_count} taken, " if taken is not None else ""
     taken_section = [] if taken is None else [
         "### Decisions taken",
@@ -269,6 +300,7 @@ def render(data, date):
         "",
         "</details>",
         "",
+        *rejected_section,
         "<details>",
         "<summary>Verified sound</summary>",
         "",
@@ -839,19 +871,22 @@ def git_is_ancestor(ancestor, descendant, root):
 def validate_publication_links(data, repositories, head, root):
     allowed = {repository.lower() for repository in repositories}
     head = head.lower()
-    for index, decision in enumerate(data.get("decisions", [])):
-        field = f"decisions[{index}].location.url"
-        url = inline(decision.get("location", {}).get("url"), field)
-        match = BLOB_ID_URL.fullmatch(url)
-        require(match is not None, f"{field} must be a SHA-pinned blob GitHub URL")
-        require(match.group(1).lower() in allowed,
-                f"{field} points outside the reviewed repository")
-        require(head.startswith(match.group(2).lower()),
-                f"{field} does not point at the reviewed head")
-
-    for index, decision in enumerate(data.get("decisions_taken") or []):
-        field = f"decisions_taken[{index}].location.url"
-        url = inline(decision.get("location", {}).get("url"), field)
+    blob_urls = [
+        (f"decisions[{index}].location.url", decision.get("location", {}).get("url"))
+        for index, decision in enumerate(data.get("decisions", []))
+    ]
+    blob_urls += [
+        (f"decisions_taken[{index}].location.url", decision.get("location", {}).get("url"))
+        for index, decision in enumerate(data.get("decisions_taken") or [])
+    ]
+    for index, item in enumerate(data.get("rejected_findings") or []):
+        location = item.get("location")
+        if location is not None:
+            require(isinstance(location, dict),
+                    f"rejected_findings[{index}].location must be an object")
+            blob_urls.append((f"rejected_findings[{index}].location.url", location.get("url")))
+    for field, raw_url in blob_urls:
+        url = inline(raw_url, field)
         match = BLOB_ID_URL.fullmatch(url)
         require(match is not None, f"{field} must be a SHA-pinned blob GitHub URL")
         require(match.group(1).lower() in allowed,
@@ -1154,6 +1189,11 @@ def finalized_data(data, head, root):
         location = decision.get("location", {})
         location["url"] = replace_sha_url(
             location.get("url"), BLOB_URL, head, f"decisions_taken[{index}].location.url")
+    for index, item in enumerate(updated.get("rejected_findings") or []):
+        location = item.get("location")
+        if location is not None:
+            location["url"] = replace_sha_url(
+                location.get("url"), BLOB_URL, head, f"rejected_findings[{index}].location.url")
     if updated.get("fixed_in") is None:
         rows = [(f"fixes[{index}]", fix) for index, fix in enumerate(updated.get("fixes", []))]
         rows += [(f"decisions_taken[{index}]", decision)

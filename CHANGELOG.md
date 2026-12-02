@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.10.7
+
+- **Collect `CLAUDE.md` and `.claude/CLAUDE.md` repository instructions (#148):** Discover root/directory-scoped `CLAUDE.md` and root `.claude/CLAUDE.md` alongside `AGENTS.override.md` and `AGENTS.md` across both evidence preparation (`rev-evidence.py`) and legacy prompt collection (`rev-prompt.sh`) via shared `repo_instructions.py`, resolving safe in-repo relative symlinks step-by-step (rejecting redirected ancestors even before `..` segments), deduplicating identical bytes per owning directory, and rejecting mixed or invalid instruction manifests.
+- **Instruction context budgeting and delta fallback (#148):** Include embedded instruction size beyond the calibrated `AGENTS.md` baseline (`INSTRUCTION_BASELINE_BYTES = 18_500`) in `fixed_context_tokens` / `projected_context_tokens` and full-state owner capacity splitting while preserving validation compatibility for pre-`0.10.7` `AGENTS.md`-only sessions, and fall back to cumulative semantic patches instead of crashing when existing root instructions already exceed the delta word budget.
+- **Reviewer rule-check and vacuity guardrails (#148):** Instruct reviewers not to accept unverified inline comments, TODOs, or merge-conflict annotations as proof that a fallback or rule violation is intentional, and flag mocks reading nonexistent component props or parameters in `--vacuity` checks.
+- **Optional `rejected_findings` in PR review summaries (#148):** Support an optional `rejected_findings` list in `rev-pr-review.py` (`docs/pr-review.md`, `70-publish.md`) rendered as `<details><summary>Rejected (N)</summary>` with publication link validation and stack-finalization SHA remapping, while preserving byte-identical output for legacy inputs without the key.
+
 ## 0.10.6
 
 - **Skip failed typo reads of missing session artifacts (#145):** Update `review-read-audit.py` (and `codex-proof-stages.py`) to skip a verified failed single-file read of a non-existent typoed filename matching this seat's own authorized patch-chunk, source-packet, or source-segment series (returning one `No such file or directory` / missing-file error line and zero bytes) so an immediate typo recovery no longer fails with `unnamed-session-artifact` or counts toward `repository-expansion-call-limit`, while keeping PreToolUse hooks and non-existent sibling/ledger/symlink checks strictly fatal.

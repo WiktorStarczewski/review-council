@@ -127,6 +127,7 @@ t-pr-review.sh::test_pr_review_repository_and_base_identity	1	normal
 t-pr-review.sh::test_pr_review_required_lists	1	normal
 t-pr-review.sh::test_pr_review_stack_finalization	1	normal
 t-pr-review.sh::test_pr_review_validate_stack	1	normal
+t-pr-review.sh::test_pr_review_rejected_findings	1	normal
 t-pr-review.sh::test_pr_review_unsquashed_stack_keeps_per_fix_links	1	normal
 t-preflight.sh::test_preflight	1	normal
 t-preflight.sh::test_preflight_installs_complete_staged_generation	1	normal
@@ -152,6 +153,7 @@ t-profile.sh::test_profile_source_context_activity	5	normal
 t-profile.sh::test_session_profile	5	normal
 t-prompt-evidence.sh::test_prompt_artifact_set_validator	1	normal
 t-prompt-evidence.sh::test_prompt_evidence_contract	1	normal
+t-prompt-evidence.sh::test_claude_instructions_and_vacuity_prompt	1	normal
 t-prompt-inputs.sh::test_prompt_inputs	1	normal
 t-prompt-panel.sh::test_panel_source_snapshot_lists_each_tree_once	1	normal
 t-prompt-panel.sh::test_panel_render_matches_per_seat_and_validates_manifest_once	2	normal

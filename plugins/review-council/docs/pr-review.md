@@ -68,11 +68,22 @@ Write `$S/pr-review.json` with this exact shape:
       }
     }
   ],
+  "rejected_findings": [
+    {
+      "finding": "Short claim that did not hold in source",
+      "reason": "Why verification refuted or deferred it",
+      "location": {
+        "label": "src/file.rs#L10-L18",
+        "url": "https://github.com/owner/repo/blob/<head-sha>/src/file.rs#L10-L18"
+      }
+    }
+  ],
   "verified_sound": [
     "One important property checked directly against the source"
   ],
   "coverage": [
     "Panels: simplicity · risk discovery · final verification",
+    "Areas: bundle or share assignments per subsystem",
     "Gates on the fix tip: format, lint, full test suite (240 tests)"
   ]
 }
@@ -96,7 +107,10 @@ Rules:
   closes several findings. Use an empty list when no fixes were required. Keep the
   section and table.
 - `rejected` counts rejected findings. The total finding count is calculated from
-  fixes, decisions taken, decisions, and rejections.
+  fixes, decisions taken, decisions, and rejections. Include `rejected_findings`
+  (optional for legacy inputs, matching `len(rejected_findings) == rejected`) with one
+  `finding` and `reason` (plus optional SHA-pinned `location`) per rejected finding so
+  reviewers can inspect or overrule rejections.
 - `panels` counts completed panels, not reviewer seats or provider calls.
 - `panel` names the actual core models from `roster.json` in roster order. Include
   only models that produced valid results. The fixed suffix says every listed model
@@ -116,7 +130,7 @@ Rules:
   bullets, and coverage bullets while preserving the renderer's fixed structure.
 - Free prose may use balanced Markdown code spans. Raw HTML outside those spans is
   escaped, unmatched backticks are rejected, and URL values are never rewritten.
-- State measured gates and test counts. Do not use an adjective in place of a result.
+- State measured gates and test counts, and name which bundle or share covered each reviewed area in `coverage`. Do not use an adjective in place of a result.
 
 ## Render, inspect, and publish
 
