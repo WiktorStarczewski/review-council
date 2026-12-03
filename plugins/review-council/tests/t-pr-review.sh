@@ -2482,3 +2482,106 @@ PY
   assert_grep "unsquashed stack keeps the second fix's own SHA" \
     "$session/pr-review.md" "/commit/$head"
 }
+
+test_pr_review_rejected_findings() {
+  local session="$T/pr-rejected" root="$T/pr-rejected-repo" bin="$T/pr-rejected-bin"
+  pr_review_session "$session" "$root"
+  pr_review_gh_shim "$bin"
+  echo one > "$root/one.txt"; git -C "$root" add one.txt
+  git -C "$root" commit -qm 'fix(rev): one'
+  echo two > "$root/two.txt"; git -C "$root" add two.txt
+  git -C "$root" commit -qm 'fix(rev): two'
+  pin_pr_review_links "$session" "$root"
+  local head; head=$(git -C "$root" rev-parse HEAD)
+
+  # Baseline without rejected_findings keeps the legacy 4 <details> blocks.
+  PATH="$bin:$PATH" GH_CALLS="$T/pr-rejected.calls" \
+    python3 "$SCRIPTS/rev-pr-review.py" render "$session" --date 2026-09-15 >/dev/null || return
+  assert_eq "omitting rejected_findings preserves 4 details sections" \
+    "$(grep -c '^<details>$' "$session/pr-review.md")" 4
+
+  # Populating rejected_findings renders the Rejected details block and validates location links.
+  python3 - "$session/pr-review.json" "$head" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+head = sys.argv[2]
+data = json.loads(path.read_text())
+data['rejected'] = 2
+data['rejected_findings'] = [
+    {
+        'finding': 'Missing null check in fallback path',
+        'reason': 'Verified caller guarantees non-null input before invocation.',
+        'location': {
+            'label': 'app.py#L1-L2',
+            'url': f'https://github.com/acme/repo/blob/{head}/app.py#L1-L2',
+        },
+    },
+    {
+        'finding': 'Redundant retry branch',
+        'reason': 'Intentional idempotent recovery documented in sibling handler.',
+    },
+]
+path.write_text(json.dumps(data))
+PY
+  PATH="$bin:$PATH" GH_CALLS="$T/pr-rejected.calls" \
+    python3 "$SCRIPTS/rev-pr-review.py" render "$session" --date 2026-09-15 >/dev/null || return
+  assert_eq "rejected_findings adds one collapsible details section" \
+    "$(grep -c '^<details>$' "$session/pr-review.md")" 5
+  assert_grep "rejected summary names count" "$session/pr-review.md" '^<summary>Rejected \(2\)</summary>$'
+  assert_grep "rejected entry renders finding, location, and reason" "$session/pr-review.md" \
+    'Missing null check in fallback path.*app\.py#L1-L2.*Verified caller'
+  assert_grep "rejected entry without location still renders cleanly" "$session/pr-review.md" \
+    '^\- \*\*Redundant retry branch\*\* — Intentional idempotent recovery'
+
+  # Mismatched count fails closed.
+  python3 - "$session/pr-review.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); d = json.loads(p.read_text()); d['rejected'] = 1; p.write_text(json.dumps(d))
+PY
+  if PATH="$bin:$PATH" GH_CALLS="$T/pr-rejected.calls" \
+      python3 "$SCRIPTS/rev-pr-review.py" render "$session" --date 2026-09-15 2>"$T/pr-rej-count.err"; then
+    fail "mismatched rejected count fails" "unexpected exit 0"
+  else
+    assert_grep "mismatched rejected count names length rule" "$T/pr-rej-count.err" \
+      'rejected_findings length must match rejected count'
+  fi
+
+  # Wrong repo in rejected_findings location fails closed.
+  python3 - "$session/pr-review.json" "$head" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); d = json.loads(p.read_text())
+d['rejected'] = 2
+d['rejected_findings'][0]['location']['url'] = f'https://github.com/evil/repo/blob/{sys.argv[2]}/app.py#L1-L2'
+p.write_text(json.dumps(d))
+PY
+  if PATH="$bin:$PATH" GH_CALLS="$T/pr-rejected.calls" \
+      python3 "$SCRIPTS/rev-pr-review.py" render "$session" --date 2026-09-15 2>"$T/pr-rej-url.err"; then
+    fail "outside repo location in rejected_findings fails" "unexpected exit 0"
+  else
+    assert_grep "outside repo rejected location names field" "$T/pr-rej-url.err" \
+      'rejected_findings\[0\]\.location\.url.*outside the reviewed repository'
+  fi
+
+  # Squash finalization remaps rejected_findings location URLs to the squashed head SHA.
+  python3 - "$session/pr-review.json" "$head" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); d = json.loads(p.read_text())
+d['rejected_findings'][0]['location']['url'] = f'https://github.com/acme/repo/blob/{sys.argv[2]}/app.py#L1-L2'
+p.write_text(json.dumps(d))
+PY
+  PATH="$bin:$PATH" GH_CALLS="$T/pr-rejected.calls" NO_PUSH=1 \
+    python3 "$SCRIPTS/rev-pr-review.py" render "$session" --date 2026-09-15 >/dev/null || return
+  git -C "$root" reset -q --soft HEAD~2
+  git -C "$root" commit -qm 'squashed final head'
+  local new_head; new_head=$(git -C "$root" rev-parse HEAD)
+  PATH="$bin:$PATH" GH_HEAD_OID="$new_head" GH_CALLS="$T/pr-rejected.calls" \
+    python3 "$SCRIPTS/rev-pr-review.py" finalize-stack "$session" --head "$new_head" >/dev/null || return
+  assert_grep "squash finalization updates rejected_findings blob SHA" "$session/pr-review.md" \
+    "blob/$new_head/app\.py#L1-L2"
+}

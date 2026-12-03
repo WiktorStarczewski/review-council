@@ -129,7 +129,7 @@ in one of them; never drop one silently. Round blocks append after the entries.
 
 For every completed code review, read
 `${CLAUDE_PLUGIN_ROOT}/docs/pr-review.md` and follow it exactly. Write the structured
-`$S/pr-review.json`, including the exact orchestrator model and every `TAKEN` decision under `decisions_taken`, render the canonical `$S/pr-review.md`, inspect its facts, and
+`$S/pr-review.json`, including the exact orchestrator model, every `TAKEN` decision under `decisions_taken`, every rejected finding and reason under `rejected_findings` when `rejected > 0`, and which bundle or share covered each reviewed area under `coverage`, render the canonical `$S/pr-review.md`, inspect its facts, and
 publish it as a `COMMENTED` GitHub PR review. This applies to normal and read-only
 code reviews. A branch with no associated open PR skips cleanly. Document reviews do
 not post. In stack-leg mode, prepare and render the body but leave guarded

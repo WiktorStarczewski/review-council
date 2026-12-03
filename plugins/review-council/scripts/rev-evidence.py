@@ -45,6 +45,7 @@ from workhorse import (AGY_CHAIN as WORKHORSE_AGY_CHAIN, CHAIN as WORKHORSE_CHAI
                        ORDER as WORKHORSE_ORDER, SEAT, escalation_row,
                        overlay_roster, plan_seat, roster_family, select_codex_family, share_row)
 import context_budget
+import repo_instructions
 
 BUNDLES = ('correctness-boundaries', 'security-state-api',
            'concurrency-resources-performance', 'tests-observability-maintenance-regression')
@@ -4397,25 +4398,53 @@ def validate_assignment_topology(chosen, seats, phase):
         raise ValueError('risk bundle assignment does not match canonical seat topology')
 
 
-def instruction_directories(paths):
-    directories = {Path('.')}
-    for path in paths:
-        parent = Path(path).parent
-        directories.update(directory for directory in (*reversed(parent.parents), parent)
-                           if not directory.is_absolute() and '..' not in directory.parts)
-    return sorted(directories, key=lambda directory: (len(directory.parts), directory.as_posix()))
+instruction_directories = repo_instructions.instruction_directories
+instruction_owner_and_rank = repo_instructions.instruction_owner_and_rank
+allowed_instruction_paths = repo_instructions.allowed_instruction_paths
+selected_instruction_paths = repo_instructions.selected_instruction_paths
 
 
-def selected_instruction_paths(paths, exists):
-    selected = []
-    for directory in instruction_directories(paths):
-        override = (directory / 'AGENTS.override.md').as_posix()
-        ordinary = (directory / 'AGENTS.md').as_posix()
-        if exists(override):
-            selected.append(override)
-        elif exists(ordinary):
-            selected.append(ordinary)
-    return selected
+def read_snapshot_instruction(repo, entries, name):
+    current = name
+    seen = set()
+    ancestor_error = 'redirected repository instruction ancestor: ' + name
+    error = 'applicable instruction file is not readable text: ' + name
+
+    def check_dir(rel):
+        if entries.get(rel, (None,))[0] == '120000':
+            raise ValueError(ancestor_error)
+        if rel in entries or not any(key.startswith(rel + '/') for key in entries):
+            raise ValueError(error)
+
+    for _ in range(16):
+        if repo_instructions.has_snapshot_symlinked_ancestor(entries, current):
+            raise ValueError(ancestor_error)
+        entry = entries.get(current)
+        if entry is None:
+            raise ValueError(error)
+        mode = entry[0]
+        if mode == '120000':
+            if entry[1] not in repo.blob_cache:
+                repo.preload({current: entry})
+            raw_target = repo.blob(entry)
+            if raw_target is OVERSIZED_BLOB:
+                raise ValueError(error)
+            target = repo_instructions.decode_instruction_bytes(raw_target, error)
+            seen.add(current)
+            current = repo_instructions.resolve_relative_symlink_target(
+                current, target, check_dir, error)
+            if current in seen:
+                raise ValueError(error)
+            continue
+        if mode not in ('100644', '100755'):
+            raise ValueError(error)
+        if entry[1] not in repo.blob_cache:
+            repo.preload({current: entry})
+        raw = repo.blob(entry)
+        if raw is OVERSIZED_BLOB or len(raw) > 2_000_000:
+            raise ValueError(error)
+        return raw
+    raise ValueError(error)
 
 
 def instruction_coverage_paths(evidence, changed, clusters=None):
@@ -4434,31 +4463,25 @@ def instructions(repo, snapshot, paths, worktree=True):
     entries = repo.entries(snapshot)
     wanted = selected_instruction_paths(
         paths, (lambda name: os.path.lexists(repo.root / name)) if worktree else entries.__contains__)
-    rows = []; packet = []
-    def local_files():
-        for name in wanted:
-            path = repo.root / name
-            if any(parent.is_symlink() for parent in path.parents if parent != repo.root and repo.root in parent.parents):
-                raise ValueError('redirected repository instruction ancestor: ' + name)
-            if not os.path.lexists(path):
-                continue
-            if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
-                raise ValueError('applicable instruction file is not safe regular text: ' + name)
-            yield name, path.read_bytes()
-    if worktree:
-        source = local_files()
-    else:
-        repo.preload({name: entries[name] for name in wanted})
-        source = ((name, repo.blob(entries[name])) for name in wanted)
-    for name, raw in source:
-        if (not worktree and (entries[name][0] not in ('100644', '100755')
-                             or raw is OVERSIZED_BLOB)) or b'\0' in raw:
-            raise ValueError('applicable instruction file is not readable text: ' + name)
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError as error:
-            raise ValueError('applicable instruction file is not readable text: ' + name) from error
-        rows.append({'path': name, 'sha256': digest(raw)})
+    rows = []; packet = []; seen_by_owner = set()
+    if not worktree:
+        missing = {name: entries[name] for name in wanted if entries[name][1] not in repo.blob_cache}
+        if missing:
+            repo.preload(missing)
+    for name in wanted:
+        raw = (repo_instructions.read_worktree_instruction(repo.root, name) if worktree
+               else read_snapshot_instruction(repo, entries, name))
+        if raw is None:
+            continue
+        text = repo_instructions.decode_instruction_bytes(
+            raw, 'applicable instruction file is not readable text: ' + name)
+        sha = digest(raw)
+        owner, _, _ = instruction_owner_and_rank(name)
+        owner_key = (owner.as_posix(), sha)
+        if owner_key in seen_by_owner:
+            continue
+        seen_by_owner.add(owner_key)
+        rows.append({'path': name, 'sha256': sha})
         packet.append('# ' + name + '\n\n' + text.rstrip() + '\n')
     return rows, ('\n'.join(packet)).encode()
 
@@ -4628,7 +4651,7 @@ def context_capacity_refusal(seat, projected, budget, files, cost=None):
 
 
 def split_full_state_owner(session, roster, owner, scope, components, patches, categories,
-                           patch_set, measure):
+                           patch_set, measure, instruction_bytes=0):
     """(shares, budget) when the full-state owner's assignment would overflow the least context any
     seat on its replacement chain may fill, else (None, None): the owner's components and mechanical
     files packed into the fewest capacity shares. `measure` plans the owner's source context.
@@ -4638,14 +4661,16 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
         return None, None
     budget = chain_context_floor(session, roster, owner_budget)
     patch_tokens = scope['patch_bytes'] / context_budget.READ_BYTES_PER_TOKEN
-    if patch_tokens * 100 <= budget * SHARE_MEASURE_PERCENT:
+    extra_tokens = context_budget.extra_instruction_tokens(instruction_bytes)
+    if (patch_tokens + extra_tokens) * 100 <= budget * SHARE_MEASURE_PERCENT:
         return None, None
     prepare_stage('context-budget')
     packet = measure()['seats'][owner]
     projected = context_budget.projected_context_tokens(
         patch_read_sizes(scope, patch_set), [shard['bytes'] for shard in packet['shards']],
         [segment['raw_bytes'] for row in packet['required_source_ranges']
-         for segment in row['segments']])
+         for segment in row['segments']],
+        instruction_bytes=instruction_bytes)
     if projected <= budget:
         return None, None
     percent = 100 + context_budget.PROJECTION_HEADROOM_PERCENT
@@ -4653,7 +4678,7 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
     chunk_raw_limit, _ = patch_chunk_limits(scope.get('adapter'))
     # Each share is an integration seat with up to three full source packets of its own.
     packets = 3 * context_budget.read_tokens(shard_limit, 'packet')
-    capacity = budget * 100 / percent - context_budget.fixed_context_tokens() - packets
+    capacity = budget * 100 / percent - context_budget.fixed_context_tokens(instruction_bytes) - packets
     costs = component_context_costs(components, patches, packet, chunk_raw_limit)
     mechanical = sorted(
         (path, sum(context_budget.read_tokens(chunk, 'patch')
@@ -5883,7 +5908,7 @@ def patch_read_sizes(assignment, patch_set):
 
 def compile_task_capacity(assignments, patch_sets, context, plan_clusters=None,
                           evidence=None, components=None, model_budgets=True,
-                          context_budgets=None):
+                          context_budgets=None, instruction_bytes=0):
     """The per-seat read and turn budget of every assignment. A `context_budgets` map, seat to the
     context tokens its model may fill (or None when unknown), also records each seat's projected
     context, so an assignment no window can hold is visible and refusable at preparation."""
@@ -6001,9 +6026,10 @@ def compile_task_capacity(assignments, patch_sets, context, plan_clusters=None,
                 patch_read_sizes(assignment, patch_set),
                 [shard['bytes'] for shard in packet['shards']],
                 [segment['raw_bytes'] for row in packet['required_source_ranges']
-                 for segment in row['segments']])
+                 for segment in row['segments']],
+                instruction_bytes=instruction_bytes)
             seats[seat]['context_budget_tokens'] = context_budgets.get(seat)
-    return {
+    capacity = {
         'schema_version': 2 if model_budgets else 1,
         'repository_expansion_call_limit': REPOSITORY_EXPANSION_CALL_LIMIT,
         'repository_refutation_call_reserve': REPOSITORY_REFUTATION_CALL_RESERVE,
@@ -6011,6 +6037,9 @@ def compile_task_capacity(assignments, patch_sets, context, plan_clusters=None,
         'provider_turn_reserve': PROVIDER_TURN_RESERVE,
         'seats': seats,
     }
+    if context_budgets is not None and instruction_bytes > context_budget.INSTRUCTION_BASELINE_BYTES:
+        capacity['instruction_bytes'] = instruction_bytes
+    return capacity
 
 
 def capacity_refusal_rows(capacity):
@@ -6498,20 +6527,27 @@ def validate_components(session, manifest, evidence):
                 raise ValueError('specialist patch coverage mismatch: ' + seat)
     coverage_paths = instruction_coverage_paths(
         evidence, manifest['paths'], manifest.get('plan', {}).get('clusters'))
-    instruction_directories_by_path = {
-        directory.as_posix(): directory for directory in instruction_directories(coverage_paths)}
-    instruction_paths = {
-        (directory / name).as_posix()
-        for directory in instruction_directories_by_path.values()
-        for name in ('AGENTS.override.md', 'AGENTS.md')}
+    instruction_paths = allowed_instruction_paths(coverage_paths)
     rows = manifest.get('instructions')
-    if (not isinstance(rows, list)
-            or any(not isinstance(r, dict) or set(r) != {'path', 'sha256'}
-                   or r.get('path') not in instruction_paths
-                   or not re.fullmatch('[0-9a-f]{64}', str(r.get('sha256'))) for r in rows)
-            or len({Path(row['path']).parent.as_posix() for row in rows}) != len(rows)
-            or rows != sorted(rows, key=lambda row: (
-                len(Path(row['path']).parent.parts), Path(row['path']).parent.as_posix()))):
+    if not isinstance(rows, list):
+        raise ValueError('invalid applicable repository instructions')
+    seen_slots = set()
+    seen_digests = set()
+    sort_keys = []
+    for r in rows:
+        if (not isinstance(r, dict) or set(r) != {'path', 'sha256'}
+                or r.get('path') not in instruction_paths
+                or not re.fullmatch('[0-9a-f]{64}', str(r.get('sha256')))):
+            raise ValueError('invalid applicable repository instructions')
+        owner, slot, rank = instruction_owner_and_rank(r['path'])
+        slot_key = (owner.as_posix(), slot)
+        digest_key = (owner.as_posix(), r['sha256'])
+        if slot_key in seen_slots or digest_key in seen_digests:
+            raise ValueError('invalid applicable repository instructions')
+        seen_slots.add(slot_key)
+        seen_digests.add(digest_key)
+        sort_keys.append((len(owner.parts), owner.as_posix(), rank))
+    if sort_keys != sorted(sort_keys):
         raise ValueError('invalid applicable repository instructions')
 
 
@@ -7568,12 +7604,26 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
             budget is not None and (type(budget) is not int or budget < 1)
             for budget in context_budgets.values()):
         raise ValueError('invalid context budget in the task capacity')
+    actual_instruction_bytes = (
+        len((session / f'{prefix}-instructions.md').read_bytes())
+        if f'{prefix}-instructions.md' in manifest.get('artifacts', {}) else 0)
+    # Pre-0.10.7 sessions with >18.5KB AGENTS.md rules omitted instruction_bytes in task_capacity.
+    legacy_agents_only = (
+        isinstance(stored_capacity, dict)
+        and 'instruction_bytes' not in stored_capacity
+        and all(Path(row['path']).name in ('AGENTS.override.md', 'AGENTS.md')
+                for row in manifest.get('instructions', [])))
+    capacity_instruction_bytes = (
+        0 if (actual_instruction_bytes > context_budget.INSTRUCTION_BASELINE_BYTES
+              and legacy_agents_only)
+        else actual_instruction_bytes)
     expected_capacity = compile_task_capacity(
         assigned, manifest['patch_sets'], manifest['source_context'],
         manifest['plan']['clusters'] if phase == 'plan' else None,
         None if phase == 'plan' else evidence,
         None if phase == 'plan' else manifest['components'],
-        model_budgets=model_budgets, context_budgets=context_budgets)
+        model_budgets=model_budgets, context_budgets=context_budgets,
+        instruction_bytes=capacity_instruction_bytes)
     if manifest.get('task_capacity') != expected_capacity:
         raise ValueError('invalid task capacity contract')
     capacity_failures = task_capacity_errors(expected_capacity)
@@ -8579,6 +8629,8 @@ def _prepare_locked(args, session):
             fallback = 'unsafe or opaque delta'
         elif not delta:
             pass
+        elif len(delta.split()) + len(packet.split()) + len(instruction_packet.split()) >= len(semantic.split()):
+            pass
         else:
             delta_data = data
             delta_instructions = instruction_packet
@@ -8593,7 +8645,7 @@ def _prepare_locked(args, session):
                     delta_packet = markdown(
                         delta_data, session / (prefix + '-evidence.json'), total_limit=nav_limit)
             if len(delta.split()) + len(delta_packet.split()) + len(delta_instructions.split()) >= len(semantic.split()):
-                if delta_data is not data:
+                if delta_data is not data and delta_instructions != instruction_packet:
                     raise ValueError('source context instruction expansion exceeds delta budget')
             else:
                 data = delta_data; instruction_packet = delta_instructions
@@ -8763,7 +8815,8 @@ def _prepare_locked(args, session):
             patch_sets[scopes[owner]['patch_set']],
             lambda: source_context(
                 repo, snapshot, base_tree, data, components, {owner: scopes[owner]}, owner,
-                prefix, source_context_enabled, None, patch_bodies)[0])
+                prefix, source_context_enabled, None, patch_bodies)[0],
+            instruction_bytes=len(instruction_packet))
         if shares:
             scopes, share_bodies, share_artifacts = apply_capacity_shares(
                 session, prefix, owner, scopes, patch_map, shares)
@@ -8786,7 +8839,8 @@ def _prepare_locked(args, session):
     budget_components = None if plan_clusters is not None else components
     task_capacity = compile_task_capacity(
         scopes, patch_sets, data['source_context'], plan_clusters,
-        budget_evidence, budget_components, context_budgets=context_budgets)
+        budget_evidence, budget_components, context_budgets=context_budgets,
+        instruction_bytes=len(instruction_packet))
     capacity_failures = task_capacity_errors(task_capacity)
     if chunk_mode == 'auto' and any(
             failure.startswith('task exceeds provider turn capacity: ')
@@ -8795,7 +8849,8 @@ def _prepare_locked(args, session):
             scopes, patch_bodies, prefix, '1')
         forced_capacity = compile_task_capacity(
             scopes, forced_sets, data['source_context'], plan_clusters,
-            budget_evidence, budget_components, context_budgets=context_budgets)
+            budget_evidence, budget_components, context_budgets=context_budgets,
+            instruction_bytes=len(instruction_packet))
         if not task_capacity_errors(forced_capacity):
             patch_sets = forced_sets
             patch_chunk_artifacts = forced_artifacts

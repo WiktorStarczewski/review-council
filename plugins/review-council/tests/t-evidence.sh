@@ -5283,6 +5283,220 @@ def schema_three_source_context_manifest_still_validates():
         assert legacy == current
         mpath.write_bytes(wire_raw)
 
+
+def claude_md_instructions_and_symlinks():
+    with fixture() as (root, session, git, write, call, prepare, finish):
+        write('AGENTS.md', 'root agents\n')
+        write('CLAUDE.md', 'root claude\n')
+        write('.claude/CLAUDE.md', 'dot claude\n')
+        write('.claude/hooks.json', '{}\n')
+        write('src/CLAUDE.md', 'src claude\n')
+        write('src/main.py', 'def run():\n    return 1\n')
+        write('other/CLAUDE.md', 'other claude\n')
+        write('docs/shared-rules.md', 'shared relative claude rule\n')
+        git('add', '.'); git('commit', '-qm', 'claude base')
+        base = git('rev-parse', 'HEAD')
+        scope_text = (session / 'scope.env').read_text()
+        (session / 'scope.env').write_text('\n'.join(
+            'REV_BASE=' + base if row.startswith('REV_BASE=') else row
+            for row in scope_text.splitlines()) + '\n')
+        write('.claude/hooks.json', '{"v": 1}\n')
+        write('src/main.py', 'def run():\n    return 2\n')
+        (session / 'files.txt').write_text('.claude/hooks.json\nsrc/main.py\n')
+        (session / 'untracked.txt').write_text('')
+        worktree = prepare('claude-worktree')
+        assert [row['path'] for row in worktree['instructions']] == [
+            'AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'src/CLAUDE.md'], worktree['instructions']
+        packet = (session / 'rclaude-worktree-instructions.md').read_text()
+        assert all(text in packet for text in ('root agents', 'root claude', 'dot claude', 'src claude'))
+        assert 'other claude' not in packet
+
+        # Identical owner content deduplicates (CLAUDE.md -> AGENTS.md), while safe relative symlinks resolve.
+        (root / 'CLAUDE.md').unlink()
+        (root / 'CLAUDE.md').symlink_to('AGENTS.md')
+        (root / 'src/CLAUDE.md').unlink()
+        (root / 'src/CLAUDE.md').symlink_to('../docs/shared-rules.md')
+        wt_sym = prepare('wt-symlink')
+        assert [row['path'] for row in wt_sym['instructions']] == [
+            'AGENTS.md', '.claude/CLAUDE.md', 'src/CLAUDE.md'], wt_sym['instructions']
+        wt_packet = (session / 'rwt-symlink-instructions.md').read_text()
+        assert 'shared relative claude rule' in wt_packet and '# CLAUDE.md' not in wt_packet
+
+        git('add', '.'); git('commit', '-qm', 'symlink snapshot'); head = git('rev-parse', 'HEAD')
+        ref_sym = prepare('ref-symlink', 'discovery', '--head', head)
+        assert ref_sym['instructions'] == wt_sym['instructions']
+        assert (session / 'rref-symlink-instructions.md').read_bytes() == (
+            session / 'rwt-symlink-instructions.md').read_bytes()
+        call('verify', session / 'rref-symlink-evidence.manifest.json')
+
+        # Offline validation rejects mixed override+ordinary, duplicate owner digests, and unsorted order.
+        mpath = session / 'rclaude-worktree-evidence.manifest.json'
+        epath = session / 'rclaude-worktree-evidence.json'
+        m_bytes = mpath.read_bytes(); e_bytes = epath.read_bytes()
+        for mutate in (
+            lambda d: d['instructions'].insert(0, {'path': 'AGENTS.override.md', 'sha256': 'a' * 64}),
+            lambda d: d['instructions'][1].update(sha256=d['instructions'][0]['sha256']),
+            lambda d: d['instructions'].__setitem__(slice(0, 2), [d['instructions'][1], d['instructions'][0]]),
+        ):
+            bad = json.loads(m_bytes); ev = json.loads(e_bytes)
+            mutate(bad); ev['instructions'] = bad['instructions']
+            ev_raw = module.encoded(ev); epath.write_bytes(ev_raw)
+            bad['artifacts'][epath.name] = {
+                'sha256': module.digest(ev_raw), 'words': len(ev_raw.split())}
+            mpath.write_bytes(module.encoded(bad))
+            try:
+                module.validated_manifest(mpath, fresh=False, offline=True)
+            except ValueError as err:
+                assert 'invalid applicable repository instructions' in str(err), err
+            else:
+                raise AssertionError('offline validation accepted invalid instruction table')
+        mpath.write_bytes(m_bytes); epath.write_bytes(e_bytes)
+
+        # Unsafe symlinks and symlinked ancestors fail closed in worktree and snapshot modes.
+        outside = root.parent / 'outside-claude.md'
+        outside.write_text('OUTSIDE\n')
+        (root / 'loop.md').write_text('placeholder\n')
+        git('add', 'loop.md'); git('commit', '-qm', 'loop placeholder')
+        for bad_idx, (snapshot_fails, make_bad) in enumerate((
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(), (root / 'src/CLAUDE.md').symlink_to(outside))),
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(),
+                            (root / 'src/CLAUDE.md').symlink_to('../../outside-claude.md'))),
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(), (root / 'src/CLAUDE.md').symlink_to('missing.md'))),
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(), (root / 'src/CLAUDE.md').symlink_to('docs/'))),
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(), (root / 'loop.md').unlink(),
+                            (root / 'src/CLAUDE.md').symlink_to('../loop.md'),
+                            (root / 'loop.md').symlink_to('src/CLAUDE.md'))),
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(),
+                            (root / 'linkdir').symlink_to('docs'),
+                            (root / 'src/CLAUDE.md').symlink_to('../linkdir/shared-rules.md'))),
+            (True, lambda: ((root / 'src/CLAUDE.md').unlink(), (root / 'src/CLAUDE.md').write_text('ok\n'),
+                            (root / 'CLAUDE.md').unlink(),
+                            (root / 'CLAUDE.md').symlink_to('linkdir/../AGENTS.md'))),
+            (True, lambda: ((root / 'CLAUDE.md').unlink(),
+                            (root / 'CLAUDE.md').symlink_to('missing_dir/../AGENTS.md'))),
+            (False, lambda: ((root / 'CLAUDE.md').unlink(), (root / 'CLAUDE.md').write_text('ok\n'),
+                             (root / 'real_claude').mkdir(), (root / 'real_claude/CLAUDE.md').write_text('escape\n'),
+                             shutil.rmtree(root / '.claude'), (root / '.claude').symlink_to('real_claude'))),
+        )):
+            make_bad()
+            call('prepare', session, f'bad-wt-{bad_idx}', '--phase', 'discovery', good=False)
+            if snapshot_fails:
+                git('add', '-A'); git('commit', '-qm', f'bad snap {bad_idx}')
+                bad_head = git('rev-parse', 'HEAD')
+                call('prepare', session, f'bad-ref-{bad_idx}', '--phase', 'discovery',
+                     '--head', bad_head, good=False)
+
+
+def large_claude_md_delta_and_budget():
+    with fixture() as (root, session, git, write, call, prepare, finish):
+        assign = ('--assignment', 'sol=correctness-boundaries', '--assignment', 'terra=security-state-api',
+                  '--assignment', 'opus=concurrency-resources-performance',
+                  '--assignment', 'sonnet=tests-observability-maintenance-regression')
+        write('CLAUDE.md', 'rule ' * 18000 + '\n')
+        write('src/main.py', 'def target():\n    return 1\n')
+        git('add', '.'); git('commit', '-qm', 'large root claude')
+        base = git('rev-parse', 'HEAD')
+        (session / 'scope.env').write_text('\n'.join([
+            f'REV_BASE={base}', f'REV_ROOT={root}', 'REV_SCOPE=branch']))
+        write('padding.py', ''.join(f'v_{i} = {i}\n' for i in range(60)))
+        write('src/main.py', 'def target():\n    return 2\n')
+        (session / 'files.txt').write_text('padding.py\nsrc/main.py\n')
+        (session / 'untracked.txt').write_text('padding.py\n')
+        prepare('large-root', 'risk', *assign)
+        finish('large-root')
+        write('src/main.py', 'def target():\n    return 1\n')
+        # Root CLAUDE.md already exceeds semantic diff words; delta fallback to cumulative must not crash.
+        verified = prepare('large-verify', 'verification', *assign)
+        assert any(row['path'] == 'CLAUDE.md' for row in verified['instructions'])
+
+    # Large root CLAUDE.md increases projected_context_tokens and triggers capacity splitting when tight.
+    with fixture(adapter='codex') as (root, session, git, write, call, _, _):
+        for i in range(6):
+            write(f'src/m{i:02d}.py', f'def fn_{i}():\n    return 0\n')
+        git('add', '.'); git('commit', '-qm', 'modules'); base = git('rev-parse', 'HEAD')
+        for i in range(6):
+            body = ''.join(f'    x_{j} = "{i:02d}-{j:03d}-' + 'a' * 50 + '"\n' for j in range(180))
+            write(f'src/m{i:02d}.py', f'def fn_{i}():\n{body}    return x_0\n')
+        (session / 'scope.env').write_text('\n'.join([
+            f'REV_BASE={base}', f'REV_ROOT={root}', 'REV_SCOPE=branch']))
+        (session / 'files.txt').write_text('\n'.join(f'src/m{i:02d}.py' for i in range(6)) + '\n')
+        (session / 'untracked.txt').write_text('')
+        write('AGENTS.md', 'Small baseline instruction.\n')
+        roster_path = session / 'roster.json'
+        roster_path.write_text(json.dumps({'seats': [
+            {'seat': s, 'adapter': 'codex', 'model': 'gpt-6-luna', 'effort': 'xhigh'}
+            for s in ('sol', 'terra', 'opus', 'sonnet')]}))
+
+        def run_with_window(label, window):
+            cache = root.parent / f'cache-{label}.json'
+            cache.write_text(json.dumps({'client_version': '0.0.0-test', 'models': [{
+                'slug': 'gpt-6-luna', 'visibility': 'list', 'context_window': window,
+                'effective_context_window_percent': 100}]}))
+            env = dict(os.environ, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1',
+                       REVIEW_COUNCIL_CODEX_MODELS_CACHE=str(cache))
+            env.pop('REVIEW_COUNCIL_CODEX_MAX_CONTEXT_WINDOW', None)
+            subprocess.run(
+                [sys.executable, str(module.__file__), 'prepare', str(session), label,
+                 '--phase', 'discovery'], check=True, env=env, capture_output=True, text=True)
+            mpath = session / f'r{label}-evidence.manifest.json'
+            subprocess.run(
+                [sys.executable, str(module.__file__), 'verify', str(mpath)],
+                check=True, env=env, capture_output=True, text=True)
+            return json.loads(mpath.read_text())
+
+        small = run_with_window('small-roomy', 100_000_000)
+        owner = small['mechanical_owner']
+        small_proj = small['task_capacity']['seats'][owner]['projected_context_tokens']
+        write('CLAUDE.md', ('Rule line for budget accounting test.\n' * 1250))  # ~48.7 KB total instructions
+        large = run_with_window('large-roomy', 100_000_000)
+        large_proj = large['task_capacity']['seats'][owner]['projected_context_tokens']
+        assert large_proj - small_proj >= 10_000, (small_proj, large_proj)
+        # Tight window: fits small instructions unsplit, forces capacity shares with large CLAUDE.md.
+        target_budget = small_proj + 3_000
+        assert large_proj > target_budget
+        tight_window = -(-target_budget * 100 // 55)
+        write('CLAUDE.md', 'Small.\n')
+        small_tight = run_with_window('small-tight', tight_window)
+        assert 'shares' not in small_tight
+        write('CLAUDE.md', ('Rule line for budget accounting test.\n' * 1250))
+        large_tight = run_with_window('large-tight', tight_window)
+        assert 'shares' in large_tight and len(large_tight['shares'][owner]['seats']) >= 2
+
+        # Pre-0.10.7 manifests with >18.5KB AGENTS.md (omitting instruction_bytes) still validate;
+        # dropping instruction_bytes when CLAUDE.md is present fails closed.
+        (root / 'CLAUDE.md').unlink()
+        write('AGENTS.md', ('Legacy agent rule line.\n' * 1000))  # ~23 KB AGENTS.md
+        legacy_m = run_with_window('agents-legacy', 100_000_000)
+        assert legacy_m['task_capacity'].get('instruction_bytes', 0) > 18_500
+        legacy_path = session / 'ragents-legacy-evidence.manifest.json'
+        legacy_raw = legacy_m
+        legacy_ev = json.loads((session / 'ragents-legacy-evidence.json').read_text())
+        legacy_exp = module.expand_manifest(legacy_raw)
+        budgets = {s: r.get('context_budget_tokens') for s, r in legacy_exp['task_capacity']['seats'].items()}
+        legacy_exp['task_capacity'] = module.compile_task_capacity(
+            legacy_exp['assignments'], legacy_exp['patch_sets'], legacy_exp['source_context'],
+            None, legacy_ev, legacy_exp['components'], model_budgets=True,
+            context_budgets=budgets, instruction_bytes=0)
+        legacy_path.write_bytes(module.encoded(legacy_exp))
+        module.validated_manifest(legacy_path, fresh=False, offline=True)
+
+        roomy_path = session / 'rlarge-roomy-evidence.manifest.json'
+        roomy_exp = module.expand_manifest(json.loads(roomy_path.read_text()))
+        roomy_ev = json.loads((session / 'rlarge-roomy-evidence.json').read_text())
+        roomy_budgets = {s: r.get('context_budget_tokens') for s, r in roomy_exp['task_capacity']['seats'].items()}
+        roomy_exp['task_capacity'] = module.compile_task_capacity(
+            roomy_exp['assignments'], roomy_exp['patch_sets'], roomy_exp['source_context'],
+            None, roomy_ev, roomy_exp['components'], model_budgets=True,
+            context_budgets=roomy_budgets, instruction_bytes=0)
+        roomy_path.write_bytes(module.encoded(roomy_exp))
+        try:
+            module.validated_manifest(roomy_path, fresh=False, offline=True)
+        except ValueError as err:
+            assert 'invalid task capacity contract' in str(err), err
+        else:
+            raise AssertionError('validated_manifest allowed missing instruction_bytes with CLAUDE.md')
+
+
 cases = (
     storage_redirects, quoted_paths, changed_symbols, empty_patch_needs_no_fake_read,
     binary_files_are_hash_pointers,
@@ -5346,6 +5560,7 @@ cases = (
     current_coverage_receipts, current_coverage_replacements_and_refs,
     manifest_interns_component_id_sets, manifest_writer_refuses_an_oversized_manifest,
     schema_three_source_context_manifest_still_validates,
+    claude_md_instructions_and_symlinks, large_claude_md_delta_and_budget,
 )
 groups = {
     'semantic_rejection': (semantic_rejection_revokes_sealed_coverage,
@@ -5376,6 +5591,7 @@ groups = {
         scoped_names_and_gitlink_lifecycle, component_and_full_tampering,
         offline_structure_and_predecessor_walk, local_ignored_instructions,
         overlapping_boundaries_keep_prior_owner_routing,
+        large_claude_md_delta_and_budget,
     ),
     'context': (
         cstyle_enclosing_bodies, source_context_packets,
@@ -5398,6 +5614,7 @@ groups = {
         complete_declaration_context, budget_omissions_are_segmented_or_retained,
         innermost_declarations_and_bounded_anchors, high_confidence_component_union,
         components_ownership_and_instructions, instruction_override_precedence,
+        claude_md_instructions_and_symlinks,
         empty_source_context, eof_deletion_anchors_a_surviving_line,
     ),
     'scale_receipts': (
