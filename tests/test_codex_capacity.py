@@ -89,8 +89,9 @@ class CapacityTests(unittest.TestCase):
     def test_the_projection_counts_staged_reads_turns_and_the_prompt(self):
         module = load_helper()
         plan = json.loads((self.stage_dir / 'stage-plan.json').read_text())['stages']
-        evidence = sum(len(Path(read['path']).read_bytes()) for stage in plan
-                       for read in stage['reads'])
+        audit = module.read_audit_module()
+        evidence = sum(len(module.read_bytes(read, self.session, audit))
+                       for stage in plan for read in stage['reads'])
         self.assertGreater(len(plan), 3)
         projected = self.projected()
         self.assertGreater(projected, 17_000 + evidence / 3.0 + len(self.prompt.read_bytes()) / 4.0)
@@ -99,12 +100,15 @@ class CapacityTests(unittest.TestCase):
         self.assertIn(self.projected(prompt=padded) - projected, (1063, 1064, 1065))
         shorter = self.base / 'shorter-stages'
         shutil.copytree(self.stage_dir, shorter)
-        index = plan[-1]
-        self.assertEqual(index['kind'], 'evidence navigation index')
-        (shorter / 'stage-plan.json').write_text(json.dumps({'stages': plan[:-1]}))
-        index_tokens = module.context_tokens(Path(index['reads'][0]['path']).read_bytes(), 2.8)
-        self.assertLessEqual(abs(projected - self.projected(stage_dir=shorter)
-                                 - (300 + 120 + index_tokens)), 1)
+        indexes = [stage for stage in plan if stage['kind'] == 'evidence navigation index']
+        self.assertGreater(len(indexes), 1)
+        index_reads = [read for stage in indexes for read in stage['reads']]
+        windows = [module.read_bytes(read, self.session, audit) for read in index_reads]
+        self.assertEqual(b''.join(windows), (self.session / 'r1-evidence.md').read_bytes())
+        (shorter / 'stage-plan.json').write_text(json.dumps({'stages': plan[:-len(indexes)]}))
+        index_cost = 300 * len(indexes) + sum(
+            120 + module.context_tokens(window, 2.8) for window in windows)
+        self.assertLessEqual(abs(projected - self.projected(stage_dir=shorter) - index_cost), 1)
         self.assertEqual(module.context_tokens(b'a' * 28, 2.8), 10)
         self.assertEqual(module.context_tokens(b'0123456789abcdef' * 4, 2.8), 64)
         self.assertEqual(module.context_tokens(b'x ' + b'f' * 31, 3.0), 11)
