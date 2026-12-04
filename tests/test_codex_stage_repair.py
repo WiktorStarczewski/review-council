@@ -417,6 +417,27 @@ class StageRepairTests(unittest.TestCase):
                 self.assertEqual(transcript[-1], ['done'])
                 self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
+    def test_large_index_survives_fifteen_duplicate_reads(self):
+        seat = self.seat(functions=12)
+        index = seat.session / f'{seat.label}-evidence.md'
+        self.assertGreater(index.stat().st_size * 15, 32 * 1024)
+        plan = json.loads((seat.stage_dir / 'stage-plan.json').read_text())['stages']
+        repeated = {number: lambda listed: listed * 15
+                    for number, stage in enumerate(plan, 1)
+                    if stage['kind'] == 'evidence navigation index'}
+        transcript = self.drive(seat, stage_slips=repeated, limit=180)
+        self.assertEqual(transcript[-1], ['done'])
+        self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
+
+    def test_invalid_batch_is_refused_before_launch(self):
+        seat = self.seat()
+        path = seat.stage_dir / 'stage-plan.json'
+        plan = json.loads(path.read_text())
+        plan['stages'][0]['reads'] *= 3
+        path.write_text(json.dumps(plan))
+        self.assertEqual(seat.step()[0], 'refuse')
+        self.assertEqual(seat.turns, 0)
+
     def test_a_triple_repeated_patch_chunk_is_repaired_not_refused(self):
         seat = self.seat()
         transcript = self.drive(seat, stage_slips={1: lambda listed: listed * 3})
