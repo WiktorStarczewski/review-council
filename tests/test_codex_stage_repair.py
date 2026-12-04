@@ -421,11 +421,10 @@ class StageRepairTests(unittest.TestCase):
         seat = self.seat(functions=12)
         index = seat.session / f'{seat.label}-evidence.md'
         self.assertGreater(index.stat().st_size * 15, 32 * 1024)
-        plan = json.loads((seat.stage_dir / 'stage-plan.json').read_text())['stages']
-        repeated = {number: lambda listed: listed * 15
-                    for number, stage in enumerate(plan, 1)
-                    if stage['kind'] == 'evidence navigation index'}
-        transcript = self.drive(seat, stage_slips=repeated, limit=180)
+        def repeat_index(listed):
+            return listed * 15 if all(name(command) == index.name for command in listed) else listed
+
+        transcript = self.drive(seat, slips=dict.fromkeys(range(1, 181), repeat_index), limit=180)
         self.assertEqual(transcript[-1], ['done'])
         self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
