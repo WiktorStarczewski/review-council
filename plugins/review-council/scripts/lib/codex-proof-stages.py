@@ -25,6 +25,7 @@ from review_limits import MANIFEST_MAX_BYTES, codex_review_turn_call_limit_for_m
 
 OUTPUT_BYTES = 32 * 1024
 PROOF_TURN_BYTES = 60 * 1024
+INDEX_WINDOW_BYTES = 2048
 STAGE_PLAN = 'stage-plan.json'
 STAGE_STATE = 'stage-state.json'
 EVIDENCE_CACHE = 'evidence-cache.json'
@@ -576,9 +577,26 @@ def prepared_stages(prompt, seat, model, stage_dir):
     index_rows = all_matches(lines, r'Evidence navigation index: (.+)')
     if len(index_rows) != 1 or index_rows[0].group(1) != str(index_path):
         raise StageError('prompt evidence index differs from the assigned session')
-    artifact_bytes(session, artifacts, index_path.name, size_limit=16 * 1024)
-    stages.append({'kind': 'evidence navigation index',
-                   'files': [{'path': index_path, 'command': command_file(index_path)}]})
+    index_bytes = artifact_bytes(session, artifacts, index_path.name, size_limit=16 * 1024)
+    if len(index_bytes) <= INDEX_WINDOW_BYTES:
+        stages.append({'kind': 'evidence navigation index',
+                       'files': [{'path': index_path, 'command': command_file(index_path)}]})
+    else:
+        # Leave room for repeated reads of the same index window within the audit turn limit.
+        first, size = 1, 0
+        index_lines = read_audit_module().split_lf_lines(index_bytes)
+        windows = []
+        for line_number, line in enumerate(index_lines, 1):
+            if size and size + len(line) > INDEX_WINDOW_BYTES:
+                windows.append((first, line_number - 1))
+                first, size = line_number, 0
+            size += len(line)
+        windows.append((first, len(index_lines)))
+        for first, last in windows:
+            command = shlex.join(['sed', '-n', f'{first},{last}p', str(index_path)])
+            stages.append({'kind': 'evidence navigation index',
+                           'files': [{'path': index_path, 'command': command,
+                                      'window': [first, last]}]})
 
     stage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     for index, stage in enumerate(stages, 1):
@@ -829,6 +847,9 @@ def audit_credited_reads(plan, raw, prompt, root, session, seat, deps, audit, ca
     opened = {str(path) for row in codex_call_rows(raw, audit).values() if row['success']
               for path in audit.paths_opened_by_call(
                   'command_execution', {'command': row['command']}, root)}
+    index_gaps = progress.get('index_gaps') or {}
+    gaps.extend((path, start, end) for path, ranges in index_gaps.items()
+                for start, end in ranges)
     credited = set()
     for stage in plan:
         for read in stage['reads']:
@@ -837,6 +858,8 @@ def audit_credited_reads(plan, raw, prompt, root, session, seat, deps, audit, ca
                 continue
             if window and any(path == read['path'] and start <= window[1] and window[0] <= end
                               for path, start, end in gaps):
+                continue
+            if window and stage['kind'] == 'evidence navigation index' and read['path'] not in index_gaps:
                 continue
             if not window and read['path'] in missing:
                 continue
@@ -901,6 +924,12 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
                 ' credited yet')
     else:
         state['issued'] = index
+    batch_limit = 2 if stage['kind'] in ('patch chunks', 'source context packet') else 1
+    if len(remaining) > batch_limit:
+        return ('refuse', f'{where} exceeds the prepared read count')
+    sizes = [len(read_bytes(read, session, audit)) for read in remaining]
+    if max(sizes) > OUTPUT_BYTES or sum(sizes) > PROOF_TURN_BYTES:
+        return ('refuse', f'{where} exceeds the prepared read output limit')
     state['turns'] = state.get('turns', 0) + 1
     path = stage_dir / f"turn-{state['turns']:04d}.prompt"
     path.write_text(stage_prompt_text(index + 1, total, stage['kind'],

@@ -524,6 +524,14 @@ def escalate(session, seat, panel=None):
         prior = read_escalation(session / 'escalation.json')
         if prior is not None and prior.get('seat') == seat:
             matched = prior
+    if matched is None and panel and SHARE_SEAT.fullmatch(seat):
+        manifest = session / f'r{panel}-evidence.manifest.json'
+        if Path(panel).name != panel:
+            raise ValueError('invalid failed panel label')
+        panel_record = json.loads(manifest.read_text(encoding='utf-8'))
+        owner = SHARE_SEAT.fullmatch(seat).group(1)
+        if seat in panel_record.get('shares', {}).get(owner, {}).get('seats', []):
+            matched = lookup_launch(session / 'roster.json', seat)
     if matched is None:
         raise ValueError('no seat %s' % seat)
     family = roster_family(matched)

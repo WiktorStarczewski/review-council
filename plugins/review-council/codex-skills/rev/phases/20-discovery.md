@@ -295,9 +295,9 @@ When `MANIFEST` is nonempty, take the launch seats from it before writing the TS
 assignment, in roster order. A full-state owner whose assignment no seat on the replacement chain
 could hold is split at preparation into `<seat>-s<k>` capacity shares. Set `LAUNCHED_SEATS` to the
 launch seats in that order, give each share its roster seat's lens and emphasis, and launch, wait on
-and collect every share as its own seat. The owner is then not launched, and a share is never
-replaced by a repair child (preparation refuses it): a share that fails its exact retry or its audit is
-treated as an assignment whose replacement chain is exhausted, and you finish it yourself.
+and collect every share as its own seat. The owner is then not launched. After a share has a
+recorded terminal failure, escalate using its launch seat and exact panel label. The repair child
+retains that share's patch, components, and lens. Keep the other share results.
 Render every seat before any reviewer process starts, with one `--panel` call and the
 same flag arrays for the entire panel. Append `--vacuity` whenever tests are touched.
 

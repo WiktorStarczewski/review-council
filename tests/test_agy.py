@@ -1504,12 +1504,12 @@ class AgyHostTests(unittest.TestCase):
             'past-eof': {'success': True, 'value': ''},
             'full': {'success': True, 'value': index_text},
         }
-        paced, verified, complete = rra.collect_evidence_index_reads(
+        paced, verified, complete, _ = rra.collect_evidence_index_reads(
             'claude', calls, outputs, set(), index_path, repo,
         )
         self.assertEqual((paced, verified, complete), ({'full'}, {'full'}, 'full'))
 
-        blocked_paced, blocked_verified, blocked_complete = rra.collect_evidence_index_reads(
+        blocked_paced, blocked_verified, blocked_complete, _ = rra.collect_evidence_index_reads(
             'claude', calls, outputs, {'full'}, index_path, repo,
         )
         self.assertEqual((blocked_paced, blocked_verified, blocked_complete),
