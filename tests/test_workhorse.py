@@ -178,7 +178,12 @@ class WorkhorseTests(unittest.TestCase):
         manifest = {'shares': {owner: {'seats': [seat]}}}
         (session / 'r4-evidence.manifest.json').write_text(json.dumps(manifest))
         (session / 'r5-evidence.manifest.json').write_text('{"shares":{}}')
+        seen = []
         original = self.workhorse._candidates
+        original_quota = self.workhorse.record_quota_disabled_escalation
+        self.workhorse.record_quota_disabled_escalation = (
+            lambda current_session, panel, failed, replacement:
+            seen.append((current_session, panel, failed, replacement)) or 2)
         self.workhorse._candidates = lambda _host, include_cursor=True: ({}, {
             'sonnet': {'adapter': 'claude', 'model': 'sonnet', 'effort': 'high',
                        'lab': 'anthropic'},
@@ -190,6 +195,8 @@ class WorkhorseTests(unittest.TestCase):
                              'escalate-sonnet')
         finally:
             self.workhorse._candidates = original
+            self.workhorse.record_quota_disabled_escalation = original_quota
+        self.assertEqual(seen, [(session, '4', seat, 'escalate-sonnet')])
 
     def test_credit_or_auth_failure_blocks_a_failed_cursor_run_only(self):
         blocked = self.workhorse.cursor_writer_blocked

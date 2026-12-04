@@ -924,7 +924,7 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
                 ' credited yet')
     else:
         state['issued'] = index
-    batch_limit = 2 if stage['kind'] == 'patch chunks' else 1
+    batch_limit = 2 if stage['kind'] in ('patch chunks', 'required source segments') else 1
     if len(remaining) > batch_limit:
         return ('refuse', f'{where} exceeds the prepared read count')
     sizes = [len(read_bytes(read, session, audit)) for read in remaining]
