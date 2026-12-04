@@ -252,6 +252,7 @@ PY
       python3 - "$SHIM_STAGE_DIR/call-$CALL_NUMBER.stdin" "$CALL_NUMBER" <<'PY'
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -274,12 +275,16 @@ elif slip == 'dup':
     commands = commands + commands[-1:]
 for index, command in enumerate(commands, 1):
     words = shlex.split(command)
-    if len(words) != 3 or words[:2] != ['cat', '--']:
+    window = re.fullmatch(r'([0-9]+),([0-9]+)p', words[2]) if len(words) == 4 and words[:2] == ['sed', '-n'] else None
+    if not window and (len(words) != 3 or words[:2] != ['cat', '--']):
         raise SystemExit(f'unexpected staged read command: {command}')
-    target = Path(words[2]).resolve(strict=True)
+    target = Path(words[-1]).resolve(strict=True)
     if not any(target == base or base in target.parents for base in (root, session)):
         raise SystemExit(f'staged read escaped the test roots: {target}')
     output = target.read_text(encoding='utf-8')
+    if window:
+        first, last = map(int, window.groups())
+        output = ''.join(output.splitlines(keepends=True)[first - 1:last])
     print(json.dumps({'type': 'item.started', 'item': {
         'id': f'stage-{call_number}-{index}', 'type': 'command_execution', 'command': command}}))
     print(json.dumps({'type': 'item.completed', 'item': {

@@ -393,7 +393,7 @@ def executor_row_for_manifest(session, manifest, seat):
             raise ValueError('replacement parent assignment does not match its executor')
         return row
     roster = read_json(session / 'roster.json')
-    roster = with_workhorse(session, roster, {seat})
+    roster = with_manifest_workhorse(session, roster, manifest)
     return next((candidate for candidate in roster['seats']
                  if candidate.get('seat') == seat), None)
 
@@ -6283,13 +6283,13 @@ def generation_stem(manifest, generations, seat):
     return f"r{row['label']}-{row['seat']}" if row else f"r{manifest['label']}-{seat}"
 
 
-MIRRORED_SCOPES = ('full', 'semantic')
+MIRRORED_SCOPES = ('full', 'semantic', 'share')
 
 
 def replacement_mirror(session, manifest):
     """The failed parent assignment a replacement reproduces, or None.
 
-    A replacement of a full or semantic assignment takes that assignment's scope, components
+    A replacement of a full, semantic or share assignment takes its scope, components
     and patch instead of the full cumulative state. A delta or closure parent, and a manifest
     prepared before the binding carried `mirrors_parent`, keep the full-scope child.
     """
@@ -6329,7 +6329,8 @@ def source_packet_owner(manifest, mirror):
 def replacement_assignment_matches(binding, parent, child):
     if binding.get('mirrors_parent') is True and parent['scope'] in MIRRORED_SCOPES:
         return all(child.get(key) == parent.get(key) for key in (
-            'scope', 'full_state', 'components', 'patch_sha256', 'patch_bytes', 'patch_lines'))
+            'scope', 'full_state', 'components', 'patch_sha256', 'patch_bytes', 'patch_lines',
+            'share_of', 'share_paths'))
     return child['scope'] == 'full'
 
 
@@ -6347,14 +6348,14 @@ def finding_ownership(session, manifest, generations=None):
     return [dict(found[key], owners=sorted(found[key]['owners'])) for key in sorted(found)]
 
 
-def validate_share_assignments(manifest, full, components):
+def validate_share_assignments(manifest, full, components, mirror):
     """Capacity shares replace the full-state owner, so together they must hold every component
     and every path of the cumulative patch exactly once, each with exactly its own patches."""
     assigned = manifest['assignments']
     shares = validate_share_records(manifest)
     members = {seat for seat, assignment in assigned.items() if 'share_of' in assignment}
     if not shares:
-        if members:
+        if members and not (mirror is not None and mirror['assignment']['scope'] == 'share'):
             raise ValueError('capacity share without a share record')
         return
     owner = manifest['mechanical_owner']
@@ -6443,6 +6444,7 @@ def validate_components(session, manifest, evidence):
                if row['seat'] in assigned and not row.get('share_of')}
     adaptive = (not manifest['fallback_reason'] and manifest['phase'] not in ('repair', 'numeric')
                 and len(assigned) > 1)
+    mirror = replacement_mirror(session, manifest)
     if manifest['phase'] == 'plan':
         routed_plan = any('plan_clusters' in assignment for assignment in assigned.values())
         closure_paths = manifest.get('plan', {}).get('closure_paths', [])
@@ -6461,7 +6463,6 @@ def validate_components(session, manifest, evidence):
         verification_mode = (verification_specialist_mode(assigned, owner)
                              if adaptive and manifest['phase'] == 'verification' else None)
         basis = delta if verification_mode == 'delta' else semantic
-        mirror = replacement_mirror(session, manifest)
         expected = (mirrored_components(mirror, next(iter(assigned)), owner) if mirror is not None
                     else components_for(basis, edges, ordered, owner))
     if len(components) != len(expected):
@@ -6501,7 +6502,7 @@ def validate_components(session, manifest, evidence):
         plan_owned_paths = plan_delta_paths(
             ordered, owner, manifest['plan']['clusters'], delta_assignments,
             edges, patch_basis)
-    validate_share_assignments(manifest, full, components)
+    validate_share_assignments(manifest, full, components, mirror)
     for seat, assignment in assigned.items():
         if assignment.get('share_of') is not None:
             continue
@@ -8498,9 +8499,6 @@ def _prepare_locked(args, session):
                               if unenforced_adapter(row.get('adapter')) and row.get('seat') in chosen)
     if parent_manifest is not None:
         parent = parent_manifest['assignments'][parent_seat]
-        if parent.get('share_of') is not None:
-            raise ValueError('a capacity share cannot be replaced: a replacement takes the '
-                             'full-state scope, which no seat can hold')
         executor = next(iter(chosen)) if len(chosen) == 1 else None
         if executor == parent_seat:
             raise ValueError('replacement executor must differ from the parent seat')
@@ -8737,7 +8735,10 @@ def _prepare_locked(args, session):
         component_ids = [c['id'] for c in components if mode == 'full' or seat in c['specialists']]
         roster_seat = next(row for row in roster['seats'] if row['seat'] == seat)
         if mode != 'full':
-            if args.phase == 'plan':
+            if mode == 'share':
+                patch_map = dict(patches)
+                specialist_artifacts[name] = b''.join(patch_map[p] for p in parent['share_paths'])
+            elif args.phase == 'plan':
                 paths = plan_owned_paths[seat]
                 specialist_artifacts[name] = b''.join(
                     plan_patch_basis[p] for p in paths)
@@ -8753,9 +8754,10 @@ def _prepare_locked(args, session):
                         'patch_bytes': len(patch_body), 'patch_lines': len(split_lf_lines(patch_body))}
         if adapters[seat] == 'cursor-sdk' and 'cursor_sdk' in roster_seat:
             scopes[seat].update(cursor_sdk_identity(roster_seat))
-        if mirror is not None and any(
-                scopes[seat][key] != mirror['assignment'][key] for key in (
-                    'full_state', 'components', 'patch_sha256', 'patch_bytes', 'patch_lines')):
+        if mode == 'share':
+            scopes[seat].update(share_of=parent['share_of'], share_paths=parent['share_paths'])
+        if mirror is not None and not replacement_assignment_matches(
+                parent_assignment, mirror['assignment'], scopes[seat]):
             raise ValueError('repair child does not match its parent assignment')
         if numeric is not None:
             scopes[seat]['emphasis'] = next(row[2] for row in numeric_rows if row[0] == seat)

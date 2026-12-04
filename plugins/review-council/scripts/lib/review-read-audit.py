@@ -3099,7 +3099,7 @@ def evidence_index_call_range(adapter, name, data, output, path, root, total_lin
 
 def collect_evidence_index_reads(adapter, calls, outputs, blocked, evidence_index, root,
                                  cache=None):
-    """Collect byte-verified `evidence_index` reads: `(paced_calls, verified_calls, complete_call)`."""
+    """Return paced calls, byte-verified calls, the completion call, and missing ranges."""
     total_lines = file_line_count(evidence_index, cache)
     paced_calls = set()
     verified_calls = set()
@@ -3124,7 +3124,7 @@ def collect_evidence_index_reads(adapter, calls, outputs, blocked, evidence_inde
         covered.extend(matched)
         if complete_call is None and ranges_cover_file(covered, total_lines):
             complete_call = call_id
-    return paced_calls, verified_calls, complete_call
+    return paced_calls, verified_calls, complete_call, uncovered_ranges(covered, total_lines)
 
 
 def post_index_ranges(calls, verified_call_ranges, index_complete_call):
@@ -3794,6 +3794,7 @@ def assess(args, blocked, progress=None):
     """Audit one transcript; `progress` receives the missing reads in protocol order."""
     blocked = set(blocked)
     missing = []
+    index_gaps = {}
     recoverable = True
     credited = set()
     root = Path(args.root).resolve()
@@ -4258,9 +4259,10 @@ def assess(args, blocked, progress=None):
             assigned = context['shards']
             assigned_paths = {session / shard['artifact']: shard for shard in assigned}
             evidence_index = session / f"r{manifest['label']}-evidence.md"
-            paced_index_matches, verified_index_calls, index_complete_call = (
+            paced_index_matches, verified_index_calls, index_complete_call, uncovered = (
                 collect_evidence_index_reads(
                     args.adapter, calls, outputs, blocked, evidence_index, root, source_cache))
+            index_gaps[str(evidence_index)] = uncovered
             for call_id in calls:
                 if call_id in paced_index_matches:
                     turn = calls[call_id][2]
@@ -4647,7 +4649,7 @@ def assess(args, blocked, progress=None):
                 parse_required_post_index_source_target(prompt_lines), root)
             if target is not None:
                 evidence_index = required_evidence_index_path(prompt_lines, session)
-                _paced_index, _verified_index, index_complete_call = collect_evidence_index_reads(
+                _, _, index_complete_call, _ = collect_evidence_index_reads(
                     args.adapter, calls, outputs, blocked, evidence_index, root, source_cache)
                 if index_complete_call is None:
                     failures.append(violation('missing-evidence-index', args.adapter))
@@ -4820,6 +4822,7 @@ def assess(args, blocked, progress=None):
         progress.update({
             'missing': [item for _, item in sorted(missing, key=lambda row: row[0])],
             'recoverable': recoverable,
+            'index_gaps': index_gaps,
             'fatal': [item.get('code') for item in fatal] if unique else [],
         })
     result = {

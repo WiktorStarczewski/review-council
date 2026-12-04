@@ -11,6 +11,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Codex bounded review turn regressions
         run: bash plugins/review-council/tests/run-tests.sh seat_codex
+      - name: Codex index and stage admission regressions
+        if: always()
+        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_large_index -k test_invalid_batch -k test_two_distinct_source_packets -v
+      - name: Codex stage context accounting
+        if: always()
+        run: python3 -m unittest discover -s tests -p test_codex_capacity.py -k test_the_projection_counts -v
+      - name: Capacity share recovery regression
+        if: always()
+        run: bash plugins/review-council/tests/run-tests.sh over_budget_assignment_is_split_into_capacity_shares
       - name: Semantic result rejection regressions
         run: bash plugins/review-council/tests/run-tests.sh evidence_semantic_rejection
       - name: Exact retry interruption replacement regression

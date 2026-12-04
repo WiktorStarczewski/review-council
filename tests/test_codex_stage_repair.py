@@ -234,17 +234,13 @@ def name(command):
     return Path(shlex.split(command)[-1]).name
 
 
-def paired_segments(plan):
-    """Required source segments two per stage, the shape small patch chunks still take, to test
-    the repairs a stage with two reads gets."""
-    stages = []
-    for stage in plan['stages']:
-        if (stage['kind'] == 'required source segments' and stages
-                and stages[-1]['kind'] == stage['kind'] and len(stages[-1]['reads']) == 1):
-            stages[-1] = dict(stages[-1], reads=stages[-1]['reads'] + stage['reads'])
-        else:
-            stages.append(stage)
-    return dict(plan, stages=stages)
+def paired_patch_chunks(plan):
+    chunks = [read for stage in plan['stages'] if stage['kind'] == 'patch chunks'
+              for read in stage['reads']]
+    rest = [stage for stage in plan['stages'] if stage['kind'] != 'patch chunks']
+    pairs = [{'kind': 'patch chunks', 'reads': chunks[index:index + 2]}
+             for index in range(0, len(chunks), 2)]
+    return dict(plan, stages=pairs + rest)
 
 
 class StageRepairTests(unittest.TestCase):
@@ -348,8 +344,8 @@ class StageRepairTests(unittest.TestCase):
         self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
     def test_an_in_order_under_read_gets_a_repair_turn_for_exactly_the_missing_read(self):
-        seat = self.seat(plan=paired_segments)
-        stage = self.first_stage(seat, 2, 'required source segments')
+        seat = self.seat(plan=paired_patch_chunks)
+        stage = self.first_stage(seat, 2, 'patch chunks')
         planned = self.plan_reads(seat)
         transcript = self.drive(seat, {stage: lambda listed: listed[:1]})
         repair = transcript[stage]
@@ -363,8 +359,8 @@ class StageRepairTests(unittest.TestCase):
         self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
     def test_a_stage_with_no_reads_is_repaired_one_read_per_turn(self):
-        seat = self.seat(plan=paired_segments)
-        stage = self.first_stage(seat, 2, 'required source segments')
+        seat = self.seat(plan=paired_patch_chunks)
+        stage = self.first_stage(seat, 2, 'patch chunks')
         planned = self.plan_reads(seat)
         transcript = self.drive(seat, {stage: lambda listed: []})
         self.assertEqual([reads(step[1]) for step in transcript[stage:stage + 2]],
@@ -417,6 +413,38 @@ class StageRepairTests(unittest.TestCase):
                 self.assertEqual(transcript[-1], ['done'])
                 self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
+    def test_large_index_survives_fifteen_duplicate_reads(self):
+        seat = self.seat(functions=12)
+        index = seat.session / f'{seat.label}-evidence.md'
+        self.assertGreater(index.stat().st_size * 15, 32 * 1024)
+        def repeat_index(listed):
+            return listed * 15 if all(name(command) == index.name for command in listed) else listed
+
+        transcript = self.drive(seat, slips=dict.fromkeys(range(1, 181), repeat_index), limit=180)
+        self.assertEqual(transcript[-1], ['done'])
+        self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
+
+    def test_invalid_batch_is_refused_before_launch(self):
+        seat = self.seat()
+        path = seat.stage_dir / 'stage-plan.json'
+        plan = json.loads(path.read_text())
+        plan['stages'][0]['reads'] *= 3
+        path.write_text(json.dumps(plan))
+        self.assertEqual(seat.step()[0], 'refuse')
+        self.assertEqual(seat.turns, 0)
+
+    def test_two_distinct_source_packets_are_refused_before_launch(self):
+        seat = self.seat()
+        path = seat.stage_dir / 'stage-plan.json'
+        plan = json.loads(path.read_text())
+        packets = [stage for stage in plan['stages'] if stage['kind'] == 'source context packet']
+        self.assertGreaterEqual(len(packets), 2)
+        packets[0]['reads'].extend(packets[1]['reads'])
+        plan['stages'] = [packets[0]]
+        path.write_text(json.dumps(plan))
+        self.assertEqual(seat.step()[0], 'refuse')
+        self.assertEqual(seat.turns, 0)
+
     def test_a_triple_repeated_patch_chunk_is_repaired_not_refused(self):
         seat = self.seat()
         transcript = self.drive(seat, stage_slips={1: lambda listed: listed * 3})
@@ -427,16 +455,7 @@ class StageRepairTests(unittest.TestCase):
         self.assertIn('tool-turn-output-too-large', advisories)
 
     def test_a_repeated_pair_over_the_turn_output_limit_is_repaired_not_refused(self):
-        def paired(plan):
-            stages = plan['stages']
-            chunks = [read for stage in stages if stage['kind'] == 'patch chunks'
-                      for read in stage['reads']]
-            rest = [stage for stage in stages if stage['kind'] != 'patch chunks']
-            pairs = [{'kind': 'patch chunks', 'reads': chunks[index:index + 2]}
-                     for index in range(0, len(chunks), 2)]
-            return dict(plan, stages=pairs + rest)
-
-        seat = self.seat(plan=paired)
+        seat = self.seat(plan=paired_patch_chunks)
         transcript = self.drive(seat, {1: lambda listed: listed + listed[-1:]})
         self.assertEqual(transcript[-1], ['done'])
         self.assertGreaterEqual(self.repair_turns(transcript), 1)
@@ -511,8 +530,8 @@ class StageRepairTests(unittest.TestCase):
         self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
     def test_repairs_end_when_a_stage_keeps_slipping(self):
-        seat = self.seat(plan=paired_segments)
-        stage = self.first_stage(seat, 2, 'required source segments')
+        seat = self.seat(plan=paired_patch_chunks)
+        stage = self.first_stage(seat, 2, 'patch chunks')
         slips = {turn: (lambda listed: []) for turn in range(stage, stage + 10)}
         transcript = self.drive(seat, slips)
         self.assertEqual(transcript[-1][0], 'refuse')

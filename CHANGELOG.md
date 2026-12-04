@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.8
+
+- Validate prepared Codex read batches before execution and audit large navigation indexes in bounded windows.
+- Recover a failed capacity share through the existing replacement chain while preserving its exact patch, components, and sibling results.
+
 ## 0.10.7
 
 - **Collect `CLAUDE.md` and `.claude/CLAUDE.md` repository instructions (#148):** Discover root/directory-scoped `CLAUDE.md` and root `.claude/CLAUDE.md` alongside `AGENTS.override.md` and `AGENTS.md` across both evidence preparation (`rev-evidence.py`) and legacy prompt collection (`rev-prompt.sh`) via shared `repo_instructions.py`, resolving safe in-repo relative symlinks step-by-step (rejecting redirected ancestors even before `..` segments), deduplicating identical bytes per owning directory, and rejecting mixed or invalid instruction manifests.

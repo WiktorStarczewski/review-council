@@ -5849,6 +5849,27 @@ path.write_bytes((json.dumps(tampered, sort_keys=True, ensure_ascii=True, indent
 run([sys.executable, evidence, 'verify', path], tight, good=False)
 path.write_bytes(original)
 
+failed = share_seats[0]
+parent = manifest['assignments'][failed]
+(session / f'rshared-{failed}.exit').write_text('2\n')
+(session / f'rshared-{failed}.audit-invalid.json').write_text('{"summary":"terminal failure","findings":[]}\n')
+(session / 'escalation.json').write_text(json.dumps({
+    'version': 1, 'seat': 'escalate-sol', 'family': 'sol', 'lab': 'openai', 'adapter': 'codex',
+    'model': 'gpt-5.6-sol', 'effort': 'high', 'extra': False}))
+child_path = session / 'rsharedx-evidence.manifest.json'
+run([sys.executable, evidence, 'prepare', session, 'sharedx', '--phase', 'repair',
+     '--assignment', 'escalate-sol=' + parent['bundle'], '--parent-assignment', 'shared:' + failed],
+    roomy)
+child = json.loads(child_path.read_text())
+assert child['parent_assignment']['seat'] == failed
+assert set(child['assignments']) == {'escalate-sol'}
+for key in ('scope', 'full_state', 'components', 'share_of', 'share_paths',
+            'patch_sha256', 'patch_bytes', 'patch_lines'):
+    assert child['assignments']['escalate-sol'][key] == parent[key], key
+assert path.read_bytes() == original
+run([sys.executable, evidence, 'verify', child_path], roomy)
+
+
 unlisted = cache('share-cache-unlisted.json', 20_000, slug='gpt-6-sol')
 unknown = prepare('unknown', unlisted)
 assert 'shares' not in unknown and set(unknown['assignments']) == {OWNER, *SPECIALISTS}, \

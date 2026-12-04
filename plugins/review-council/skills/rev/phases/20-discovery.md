@@ -241,9 +241,9 @@ When `MANIFEST` is nonempty, take the launch seats from it before writing the TS
 assignment, in roster order. A full-state owner whose assignment no seat on the replacement chain
 could hold is split at preparation into `<seat>-s<k>` capacity shares. Set `LAUNCHED_SEATS` to the
 launch seats in that order, give each share its roster seat's lens and emphasis, and launch, wait on
-and collect every share as its own seat. The owner is then not launched, and a share is never
-replaced by a repair child (preparation refuses it): a share that fails its exact retry or its audit is
-treated as an assignment whose replacement chain is exhausted, and you finish it yourself.
+and collect every share as its own seat. The owner is then not launched. After a share has a
+recorded terminal failure, escalate using its launch seat and exact panel label. The repair child
+retains that share's patch, components, and lens. Keep the other share results.
 Render every seat before any reviewer process starts, with one `--panel` call and the
 same flag arrays for the entire panel. Append the usual `--vacuity` or `--pr` flag only
 when applicable.
@@ -352,7 +352,7 @@ Choose `<N>x` for the first child and unique suffixes such as `<N>x2` and `<N>x3
 
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/rev-evidence.py" prepare "$S" "$CHILD_LABEL" --phase repair --assignment "$EXECUTOR=$PARENT_BUNDLE" --parent-assignment "$PARENT_LABEL:$FAILED_SEAT"`
 
-Preparation rejects an ineligible executor, a parent without a terminal failure, or a duplicate child label. It permits multiple attempts for one original failed assignment, each with a distinct label bound to its immediately failed parent and linked back through the replacement chain. Render the child with the per-seat form above and record `"${CLAUDE_PLUGIN_ROOT}/scripts/rev-state.sh" "$S" phase=repair "round=$CHILD_LABEL" "seats=[\"$EXECUTOR\"]"` before launch. Before sealing, add one `REPLACEMENT_ARGS+=(--replacement "$ROOT_SEAT=$TERMINAL_CHILD_LABEL")` mapping for each replaced root assignment. Select only its terminal valid child, never an intermediate failed child. Discovery follows the same rule, and every child has full scope. If no eligible seat remains or the configured chain is exhausted without a valid result, finish that missing assignment yourself in this session.
+Preparation rejects an ineligible executor, a parent without a terminal failure, or a duplicate child label. It permits multiple attempts for one original failed assignment, each with a distinct label bound to its immediately failed parent and linked back through the replacement chain. Render the child with the per-seat form above and record `"${CLAUDE_PLUGIN_ROOT}/scripts/rev-state.sh" "$S" phase=repair "round=$CHILD_LABEL" "seats=[\"$EXECUTOR\"]"` before launch. Before sealing, add one `REPLACEMENT_ARGS+=(--replacement "$ROOT_SEAT=$TERMINAL_CHILD_LABEL")` mapping for each replaced root assignment. Select only its terminal valid child, never an intermediate failed child. Discovery follows the same rule. Children preserve a full, semantic, or share assignment; delta and closure replacements retain full scope. If no eligible seat remains or the configured chain is exhausted without a valid result, finish that missing assignment yourself in this session.
 
 After every assigned seat has a valid result, seal an SDK numeric panel only after
 its exact complete launched set has valid full-scope generations, including one selected separately bound successful child for each failed assignment when applicable. Its receipt stays numeric and preserves any
