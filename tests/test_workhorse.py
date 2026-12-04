@@ -168,6 +168,29 @@ class WorkhorseTests(unittest.TestCase):
         self.assertEqual(chosen['seat'], 'escalate-sonnet')
         self.assertEqual(seen, [(session, 'r4', 'codex-luna', 'escalate-sonnet')])
 
+    def test_escalate_uses_the_share_registered_to_the_failed_panel(self):
+        session = Path(self.temp.name) / 'failed-share'
+        session.mkdir()
+        owner, seat = 'codex-luna', 'codex-luna-s1'
+        (session / 'roster.json').write_text(json.dumps({'seats': [
+            {'seat': owner, 'adapter': 'codex', 'model': 'gpt-5.6-luna',
+             'effort': 'high', 'extra': False}]}))
+        manifest = {'shares': {owner: {'seats': [seat]}}}
+        (session / 'r4-evidence.manifest.json').write_text(json.dumps(manifest))
+        (session / 'r5-evidence.manifest.json').write_text('{"shares":{}}')
+        original = self.workhorse._candidates
+        self.workhorse._candidates = lambda _host, include_cursor=True: ({}, {
+            'sonnet': {'adapter': 'claude', 'model': 'sonnet', 'effort': 'high',
+                       'lab': 'anthropic'},
+        })
+        try:
+            with self.assertRaisesRegex(ValueError, 'no seat'):
+                self.workhorse.escalate(session, seat, panel='5')
+            self.assertEqual(self.workhorse.escalate(session, seat, panel='4')['seat'],
+                             'escalate-sonnet')
+        finally:
+            self.workhorse._candidates = original
+
     def test_credit_or_auth_failure_blocks_a_failed_cursor_run_only(self):
         blocked = self.workhorse.cursor_writer_blocked
         self.assertTrue(blocked(1, '', 'You are out of credits'))

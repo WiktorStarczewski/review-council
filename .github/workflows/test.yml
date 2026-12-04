@@ -13,7 +13,7 @@ jobs:
         run: bash plugins/review-council/tests/run-tests.sh seat_codex
       - name: Codex index and stage admission regressions
         if: always()
-        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_large_index -k test_invalid_batch -v
+        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_large_index -k test_invalid_batch -k test_two_distinct_source_packets -v
       - name: Capacity share recovery regression
         if: always()
         run: bash plugins/review-council/tests/run-tests.sh over_budget_assignment_is_split_into_capacity_shares

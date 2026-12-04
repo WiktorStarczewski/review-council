@@ -437,6 +437,18 @@ class StageRepairTests(unittest.TestCase):
         self.assertEqual(seat.step()[0], 'refuse')
         self.assertEqual(seat.turns, 0)
 
+    def test_two_distinct_source_packets_are_refused_before_launch(self):
+        seat = self.seat()
+        path = seat.stage_dir / 'stage-plan.json'
+        plan = json.loads(path.read_text())
+        packets = [stage for stage in plan['stages'] if stage['kind'] == 'source context packet']
+        self.assertGreaterEqual(len(packets), 2)
+        packets[0]['reads'].extend(packets[1]['reads'])
+        plan['stages'] = [packets[0]]
+        path.write_text(json.dumps(plan))
+        self.assertEqual(seat.step()[0], 'refuse')
+        self.assertEqual(seat.turns, 0)
+
     def test_a_triple_repeated_patch_chunk_is_repaired_not_refused(self):
         seat = self.seat()
         transcript = self.drive(seat, stage_slips={1: lambda listed: listed * 3})
