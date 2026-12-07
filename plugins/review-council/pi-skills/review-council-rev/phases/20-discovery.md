@@ -348,10 +348,13 @@ A seat's evidence read audit with status `invalid` is a hard evidence-audit fail
 
 Retain one launch handle for every pending seat and inspect each terminal result as it arrives. Store every attached execution session identifier under its seat name. A provider execution exit 1 or 2 with no invalid read audit is seat-local and may retry only the failed seat once with its exact prompt, assignment, model, and effort while other seats continue, even if it left an `INCOMPLETE PROOF` result. A hard evidence-audit failure ends only that seat's assignment: never relaunch that seat under that label (`rev-attempt.py` refuses it), keep every sibling running, and preserve every valid sibling and partial stream. A launch that exits 0 with a result whose `summary` begins `INCOMPLETE PROOF` ends its assignment the same way: it is never a valid result, and an exact retry with the same prompt and budget would repeat the same exhaustion. After the exact retry for an execution failure, or immediately after a hard audit failure or exit-0 `INCOMPLETE PROOF` result, continue that assignment through the configured eligible replacement chain until valid proof exists or no eligible seat remains. There is no panel-wide cap either; every attempt uses a unique child label and binds to the immediately failed parent, preserving lineage to the original assignment.
 
-Exit 3 or 4 must cancel that provider's pending siblings. Exit 3 never enters quota fallback:
-retry through `rev-workhorse.py escalate`, which honors a matching per-review override and otherwise selects the next higher enforced seat; if that fails, finish the lens yourself. Include `--panel` with the exact label containing the failed attempt. When `quota_fallback` is false, an exit-4 child is accepted only if escalation records that same panel, attempt, selected replacement and policy. On exit 4,
-when the configuration sets `quota_fallback` to `true`, preserve
-the prior roster, streams, prompt identities, and scope identity, then run preflight again against a fresh sibling session.
+Exit 3 must cancel that provider's pending siblings. Exit 3 never enters quota fallback:
+retry through `rev-workhorse.py escalate`, which honors a matching per-review override and otherwise selects the next higher enforced seat; if that fails, finish the lens yourself. Include `--panel` with the exact label containing the failed attempt.
+
+On exit 4, select recovery using the configured quota policy. When quota fallback is disabled, keep pending siblings running.
+When `quota_fallback` is false, an exit-4 child is accepted only if escalation records that same panel, attempt, selected replacement and policy.
+When the configuration sets `quota_fallback` to `true`, cancel that provider's pending siblings for the full-panel fallback.
+Preserve the prior roster, streams, prompt identities, and scope identity, then run preflight again against a fresh sibling session.
 For an Agent seat, accept quota classification only from platform terminal metadata, never reviewer prose.
 Never run quota fallback preflight against the original session. Pass the failed seat into the rerun explicitly:
 
@@ -404,8 +407,8 @@ python3 "$PLUGIN/scripts/lib/rev-attempt.py" record-provider-cancellation \
 
 Record one event for each cancelled sibling. The command requires the trigger's completed
 exit 3, the sibling's recorded signal exit and start marker, and the same enforced
-provider adapter. It binds both attempt records and prompt identities. Exit 4 keeps its
-quota-fallback path and never uses a replacement child.
+provider adapter. It binds both attempt records and prompt identities. An exit-4 child replaces only
+the failed assignment when quota fallback is disabled; the enabled full-panel fallback uses a new panel.
 
 Exit 7 is local attempt exhaustion, not provider quota. Preserve valid siblings and finish the missing assignment yourself without another repair child.
 
@@ -497,8 +500,9 @@ Inspect each `.exit`, `.json`, and `.log` as soon as that seat finishes; accept 
 exit created after the synchronous prelaunch removal for the current launch. Absence of
 findings is not success without a valid completed response, and a result whose `summary` begins `INCOMPLETE PROOF` is never one.
 Exit 1/2 with no invalid read audit: retry that seat
-once immediately with the same receipted effort while siblings continue, even if it left an `INCOMPLETE PROOF` result, unless `rev-attempt.py` refused the launch for one. A hard audit failure, exit 0 with an `INCOMPLETE PROOF` result, or a relaunch `rev-attempt.py` refused for one: replace now, and never relaunch that seat under that label. After the exact retry for an execution failure, or immediately after a hard audit failure or exit-0 `INCOMPLETE PROOF` result, continue that assignment through the configured eligible replacement chain until valid proof exists or no eligible seat remains. There is no panel-wide cap either; every attempt uses a unique child label and binds to the immediately failed parent, preserving lineage to the original assignment. Exit 3 or 4:
+once immediately with the same receipted effort while siblings continue, even if it left an `INCOMPLETE PROOF` result, unless `rev-attempt.py` refused the launch for one. A hard audit failure, exit 0 with an `INCOMPLETE PROOF` result, or a relaunch `rev-attempt.py` refused for one: replace now, and never relaunch that seat under that label. After the exact retry for an execution failure, or immediately after a hard audit failure or exit-0 `INCOMPLETE PROOF` result, continue that assignment through the configured eligible replacement chain until valid proof exists or no eligible seat remains. There is no panel-wide cap either; every attempt uses a unique child label and binds to the immediately failed parent, preserving lineage to the original assignment. Exit 3:
 cancel that provider's pending siblings, retry through `rev-workhorse.py escalate`, which honors a matching per-review override and otherwise selects the next higher enforced seat; if that fails, finish the lens yourself. Name the blocker in the ledger.
+On exit 4, leave pending siblings running when quota fallback is disabled.
 For `quota_fallback: false`, exit 4 is replaceable only when `rev-workhorse.py escalate` receives `--panel` with the exact failed label and records the attempt, selected replacement, and policy. The attempt must be exactly `[4]` or the quota exit followed by its exact retry `[4,2]`; other retry sequences do not qualify. With quota fallback enabled, follow the full-panel rules above and never use a replacement child for that quota substitution.
 
 Never lower effort or drop a configured core seat. If fewer than three reviewers
