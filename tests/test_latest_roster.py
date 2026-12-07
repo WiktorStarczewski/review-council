@@ -54,6 +54,20 @@ class LatestRosterTests(unittest.TestCase):
             "codex", summary_log="429 RESOURCE_EXHAUSTED: quota exceeded")
         self.assertEqual(result, ("quota", "quota exhausted"))
 
+    def test_codex_completed_turn_clears_recovered_provider_errors(self):
+        recovered = ('error: Reconnecting: 429 RESOURCE_EXHAUSTED\n'
+                     'error: login required\n'
+                     'end usage={"input_tokens":14,"output_tokens":5}\n'
+                     'codex adapter: prepared evidence repair turns exhausted\n')
+        for terminal, expected in (
+            ('', ('other', 'unclassified provider failure')),
+            ('error: 429 RESOURCE_EXHAUSTED', ('quota', 'quota exhausted')),
+            ('error: login required', ('auth', 'authentication unavailable')),
+        ):
+            with self.subTest(terminal=terminal):
+                self.assertEqual(self.roster.classify_provider_failure(
+                    'codex', summary_log=recovered + terminal), expected)
+
     def test_latest_families_use_numeric_generations_and_ignore_hidden_and_other_families(self):
         effective, error, strict = self.roster.resolve_codex_config(self.cfg, self.cache)
         self.assertIsNone(error)
