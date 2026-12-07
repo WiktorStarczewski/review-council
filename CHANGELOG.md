@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.10.9
+
+- Preserve pending reviewers when quota fallback replaces one seat.
+- Ignore recovered Codex provider errors after a completed turn.
+- Explain which workspace command forms the reviewer audit rejects and how to use existing test evidence.
+
 ## 0.10.8
 
 - Validate prepared Codex read batches before execution and audit large navigation indexes in bounded windows.

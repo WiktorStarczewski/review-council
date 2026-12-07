@@ -152,9 +152,12 @@ def turn_command_rule():
             ' whole review: no `node`, `python3` or other interpreter, no `make` and no bare'
             ' `tsc`. A `yarn`, `npm` or `pnpm` script runs only when it is named '
             f'{", ".join(names[:-1])} or {names[-1]}, alone or before a `:`, so `yarn ts` and'
-            ' `yarn jest` are refused; `npx` runs only `jest`, `vitest run`, `tsc --noEmit`,'
-            ' `eslint`, `mocha` or `prettier --check`; and no runner takes `--fix`, `--write`'
-            ' or `-u`. A permitted test, lint or typecheck command still counts toward the'
+            ' `yarn jest` are refused. Put that script first, or immediately after `run`. Do not'
+            ' use workspace selectors or directory flags such as `pnpm --filter`, `pnpm --dir`,'
+            ' `pnpm -C`, `yarn --cwd`, or `npm --prefix`. For tests that need those flags,'
+            ' inspect the test and existing CI evidence instead. `npx` runs only `jest`,'
+            ' `vitest run`, `tsc --noEmit`, `eslint`, `mocha` or `prettier --check`; and no runner'
+            ' takes `--fix`, `--write` or `-u`. A permitted test, lint or typecheck command still counts toward the'
             ' per-turn command limit, and its output counts toward the 32 KiB only when it'
             ' succeeds. Keep the space in every result limiter, as in `| head -80`.')
 

@@ -351,8 +351,12 @@ test_skill_contract() {
       '[Rr]etain.*launch handle.*every pending seat'
     assert_grep "host inspects terminal results as they arrive" "$H" \
       '[Ii]nspect.*terminal result.*as.*arrive'
-    assert_grep "host cancels pending siblings on auth or quota exit" "$H" \
-      '[Ee]xit 3 or 4.*cancel.*pending sibling'
+    assert_grep "host cancels pending siblings on auth exit" "$H" \
+      '[Ee]xit 3.*cancel.*pending sibling'
+    assert_grep "host keeps pending siblings when quota fallback is disabled" "$H" \
+      'When quota fallback is disabled, keep pending siblings running.'
+    assert_nogrep "host does not cancel siblings on an unqualified quota exit" "$H" \
+      '[Ee]xit 3 or 4|seat exit 4.*cancel'
     assert_grep "host keeps authentication failures permanent" "$H" \
       '[Ee]xit 3.*never enters quota fallback'
     assert_grep "host gates quota substitution on explicit config" "$H" \
