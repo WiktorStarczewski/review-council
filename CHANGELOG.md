@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.10
+
+- Show the frozen source boundary in scoped fix-plan prompts and direct reviewers to cite the inline plan for cross-scope omissions.
+
 ## 0.10.9
 
 - Preserve pending reviewers when quota fallback replaces one seat.

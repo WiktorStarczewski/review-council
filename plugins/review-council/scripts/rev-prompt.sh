@@ -780,6 +780,13 @@ EOC
     echo "The immutable snapshot is embedded below with source line numbers."
     echo "This snapshot clusters accepted findings into rules, sites, invariants, and falsifiable tests. Attack it before code is written and verify its claims against the repository. Do not open a separate plan snapshot: the full plan is already inline. For a defect in the plan, use \`$(basename "$PLAN")\` as the citation label only; use a code path when the plan missed code. A sound plan returns an empty findings array."; echo
     if [ -n "$EVIDENCE" ]; then
+      case "$REV_SCOPE" in
+        branch|uncommitted|.|./|"$REV_ROOT"|"$REV_ROOT/") ;;
+        *)
+          printf 'Only %s is overlaid from the reviewed source in this frozen snapshot. Outside that scope the snapshot contains base files, so the live checkout can differ or contain files absent from the snapshot. For a cross-scope plan omission, cite the numbered line in `%s` that contains the incomplete rule or Sites list. Use pinned evidence to substantiate the omission. Live sibling files are context only and cannot substantiate a citation.\n\n' \
+            "$REV_SCOPE" "$(basename "$PLAN")"
+          ;;
+      esac
       echo "For each assigned cluster, use its rendered prepared sibling-site result as the required search proof. If the prompt instead renders a required search command, run that command. Prove every rendered required cluster source location from an assigned packet or bounded original-source read. Run an additional search only to answer a concrete unresolved question. Missing any rendered cluster obligation invalidates this seat."; echo
     fi
     nl -ba "$PLAN"; echo
