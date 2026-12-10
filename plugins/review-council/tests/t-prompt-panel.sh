@@ -301,7 +301,7 @@ PY_SCOPE
 ## C-01 - keep the changed value visible
 Findings: F1
 Rule: Keep the changed value visible.
-Sites: a.txt:1 (found by: rg --hidden --no-ignore --glob '!.git/**' --null -n -- 'changed' .)
+Sites: a.txt:1 (found by: grep --exclude-dir=.git --null -r -n -- 'changed' .)
 Test: a.txt - Check the displayed value.
 Prediction: The displayed value assertion fails if the change is reverted.
 PLAN
