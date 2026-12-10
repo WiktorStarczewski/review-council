@@ -3649,6 +3649,17 @@ def explicit_same_model_retry_preserves_the_failed_assignment():
         call('prepare', session, '1x2', '--phase', 'repair', *args, '--same-model-retry', good=False,
              error='same-model retry already prepared for this assignment')
 
+        for label, seat in [('1', row) for row in seats if row != 'sol'] + [('1x', 'terra')]:
+            prefix = session / f'r{label}-{seat}'
+            prefix.with_suffix('.prompt.md').write_text(
+                call('render', session / f'r{label}-evidence.manifest.json', seat))
+            prefix.with_suffix('.json').write_text('{"summary":"verified","findings":[]}\n')
+            prefix.with_suffix('.exit').write_text('0\n')
+            write_agent_audit(session, label, seat)
+        verified = json.loads(call('verify-panel', session, '1', '--replacement', 'sol=1x'))
+        assert verified['replacements'] == {'sol': '1x'}
+        call('receipt', session, '1', '--replacement', 'sol=1x')
+
 
 def same_model_retry_rejects_changed_effort():
     with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):

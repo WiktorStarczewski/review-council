@@ -434,7 +434,7 @@ def session_chain(session):
     return WORKHORSE_CHAIN
 
 
-def validate_replacement_edge(parent_row, child_row, parent_is_repair=False, chain=None):
+def validate_replacement_edge(parent_row, child_row, parent_is_repair=False, chain=None, same_model_retry=False):
     active_chain = WORKHORSE_CHAIN if chain is None else tuple(chain)
     order = ('cursor-grok',) + active_chain if 'cursor-grok' not in active_chain else active_chain
     parent_family = roster_family(parent_row) if parent_row else None
@@ -443,6 +443,13 @@ def validate_replacement_edge(parent_row, child_row, parent_is_repair=False, cha
         if parent_is_repair:
             raise ValueError('nested replacement executor must remain on the default model chain')
         raise ValueError('replacement executor must be on the default model chain')
+    if same_model_retry:
+        if parent_is_repair:
+            raise ValueError('same-model retry requires an original failed assignment')
+        if (parent_family != child_family or any(
+                parent_row.get(key) != child_row.get(key) for key in ('adapter', 'model', 'effort'))):
+            raise ValueError('same-model retry must preserve the adapter, model, and effort')
+        return
     if parent_family is None:
         if parent_is_repair:
             raise ValueError('nested replacement parent is not on the default model chain')
@@ -7536,8 +7543,9 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
                 'assignment_sha256', 'bundle', 'adapter', 'model', 'effort',
                 'patch_chunks_mode', 'source_context_enabled'}
         if (manifest['phase'] != 'repair' or not isinstance(binding, dict)
-                or set(binding) - {'mirrors_parent'} != keys
+                or set(binding) - {'mirrors_parent', 'same_model_retry'} != keys
                 or binding.get('mirrors_parent', True) is not True
+                or binding.get('same_model_retry', True) is not True
                 or not isinstance(binding.get('manifest'), str)
                 or Path(binding['manifest']).name != binding['manifest']
                 or not SAFE_NAME.fullmatch(str(binding.get('seat', '')))):
@@ -7566,17 +7574,20 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
         }
         if 'mirrors_parent' in binding:
             expected_binding['mirrors_parent'] = True
+        same_model_retry = 'same_model_retry' in binding
+        if same_model_retry:
+            expected_binding['same_model_retry'] = True
         executor, child_assignment = next(iter(assigned.items()))
         child_executor = replacement_executor_row(manifest)
         root = replacement_root_manifest(session, parent, fresh=fresh, seen=seen, offline=offline)
         if root['phase'] == 'plan' or not is_replacement_label(root['label'], manifest['label']):
             raise ValueError('replacement label must be in the root assignment namespace')
-        if parent['phase'] == 'repair' and child_executor is None:
+        if (parent['phase'] == 'repair' or same_model_retry) and child_executor is None:
             raise ValueError('nested replacement requires immutable executor metadata')
         if child_executor is not None:
             validate_replacement_edge(
                 roster_seat, child_executor, parent_is_repair=parent['phase'] == 'repair',
-                chain=session_chain(session))
+                chain=session_chain(session), same_model_retry=same_model_retry)
         if (binding != expected_binding or len(assigned) != 1 or executor == seat
                 or unenforced_adapter(child_assignment['adapter'])
                 or not replacement_assignment_matches(binding, parent_assignment, child_assignment)
@@ -8534,6 +8545,9 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
     replacement_executor = None
     mirror = None
     parent_value = getattr(args, 'parent_assignment', None)
+    same_model_retry = getattr(args, 'same_model_retry', False)
+    if same_model_retry and not parent_value:
+        raise ValueError('same-model retry requires a parent assignment')
     if parent_value is not None:
         parent_label, separator, parent_seat = parent_value.partition(':')
         if (not parent_value or args.phase != 'repair' or not separator
@@ -8656,14 +8670,24 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
         validate_replacement_edge(
             parent_executor, replacement_executor,
             parent_is_repair=parent_manifest['phase'] == 'repair',
-            chain=session_chain(session))
+            chain=session_chain(session), same_model_retry=same_model_retry)
         existing = session / f'r{args.label}-evidence.manifest.json'
+        if same_model_retry:
+            for path in session.glob(f'r{parent_label}x*-evidence.manifest.json'):
+                if path == existing:
+                    continue
+                other = read_json(path).get('parent_assignment') or {}
+                if (other.get('same_model_retry') is True
+                        and other.get('manifest_sha256') == parent_manifest_hash
+                        and other.get('seat') == parent_seat):
+                    raise ValueError('same-model retry already prepared for this assignment')
         if existing.exists():
             prior = read_json(existing)
             prior_binding = prior.get('parent_assignment') or {}
             if (prior_binding.get('manifest') != f'r{parent_label}-evidence.manifest.json'
                     or prior_binding.get('manifest_sha256') != parent_manifest_hash
                     or prior_binding.get('seat') != parent_seat
+                    or prior_binding.get('same_model_retry', False) != same_model_retry
                     or prior.get('replacement_executor') != replacement_executor
                     or list(prior.get('assignments') or {}) != [executor]):
                 raise ValueError('replacement label is already bound to another parent assignment')
@@ -8685,6 +8709,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             'source_context_enabled': source_context_enabled,
             'mirrors_parent': True,
         }
+        if same_model_retry:
+            parent_assignment['same_model_retry'] = True
         if parent['scope'] in MIRRORED_SCOPES:
             mirror = {'manifest': parent_manifest, 'seat': parent_seat, 'assignment': parent,
                       'evidence_path': session / f'r{parent_label}-evidence.json'}
@@ -9960,6 +9986,8 @@ def main():
     prep.add_argument('--full-seat')
     prep.add_argument('--plan'); prep.add_argument('--plan-sha256')
     prep.add_argument('--parent-assignment')
+    prep.add_argument('--same-model-retry', action='store_true',
+                      help='Prepare one explicitly authorized exact-model retry of a failed original assignment.')
     for name in ('from', 'head', 'live-head', 'tree', 'reason'):
         prep.add_argument('--pr-progress-' + name)
     prep.add_argument('--pr-progress-path', action='append', default=[])
