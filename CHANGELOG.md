@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-## 0.10.10
+## 0.10.11
 
 - Show the frozen source boundary in scoped fix-plan prompts and direct reviewers to cite the inline plan for cross-scope omissions.
+
+## 0.10.10
+
+- Fit oversized review assignments by packing exact source proofs into bounded packets while retaining every required range and the existing context limits.
+- Keep original dependency groups and historical source proofs intact when spreading full-state verification across multiple assignments.
 
 ## 0.10.9
 

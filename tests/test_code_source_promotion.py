@@ -167,6 +167,87 @@ class CodeSourcePromotionTests(unittest.TestCase):
             fixture.write(path, (fixture.root / path).read_text().replace('assert "old', 'assert "new'))
         self.assert_full_proof(fixture, {path: (2, 2) for path in paths})
 
+    def test_scattered_code_proofs_fit_without_dropping_required_ranges(self):
+        fixture = self.fixture()
+        paths = [f'tests/test_{index:02d}.py' for index in range(20)]
+        for index, path in enumerate(paths):
+            middle = ''.join(f'# unrelated {line:03d} ' + 'x' * 140 + '\n' for line in range(100))
+            fixture.write(path, f'assert "old-first-{index}"\n' + middle + f'assert "old-last-{index}"\n')
+        fixture.freeze()
+        for path in paths:
+            source = (fixture.root / path).read_text()
+            fixture.write(path, source.replace('"old-', '"new-'))
+        model = 'gpt-6.2-sol'
+        (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
+            {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+            for seat in ('sol', 'second', 'third', 'fourth')
+        ]}))
+        catalog = fixture.session.parent / 'models.json'
+        catalog.write_text(json.dumps({'models': [{
+            'slug': model, 'visibility': 'list', 'context_window': 180_000,
+            'effective_context_window_percent': 100,
+        }]}))
+        fixture.env['REVIEW_COUNCIL_CODEX_MODELS_CACHE'] = str(catalog)
+
+        process = fixture.prepare()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        evidence = load_evidence()
+        manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
+        self.assertTrue(manifest['source_context']['compact_proofs'])
+        self.assertEqual(manifest['paths'], paths)
+        facts = json.loads((fixture.session / 'r1-evidence.json').read_text())
+        for seat, assignment in manifest['assignments'].items():
+            capacity = manifest['task_capacity']['seats'][seat]
+            self.assertLessEqual(capacity['projected_context_tokens'], capacity['context_budget_tokens'], seat)
+            packet = manifest['source_context']['seats'][seat]
+            residual, _ = evidence.code_proof_obligations(assignment, manifest['components'], facts, packet)
+            self.assertEqual(residual, [], seat)
+
+    def test_compact_packet_binds_snapshot_ranges_and_keeps_historical_segments(self):
+        evidence = load_evidence()
+        sources = {'src/first.py': [b'first\n'], 'src/second.py': [b'second\n']}
+
+        def source_choice(path, tree):
+            return 'source', (None, sources[path], tree)
+
+        required = [{
+            'path': path, 'blob_tree': tree, 'priority': index, 'line_start': 1, 'line_end': 1,
+            'segments': [{'line_start': 1, 'line_end': 1,
+                          'content_sha256': hashlib.sha256(sources[path][0]).hexdigest()}],
+        } for index, (path, tree) in enumerate((
+            ('src/first.py', 'head'), ('src/second.py', 'head'), ('src/first.py', 'base')))]
+        packed, retained = evidence.compact_source_packets(
+            'head', 'base', 'sol', 1024, [], required, source_choice)
+        self.assertEqual(retained, required[-1:])
+        self.assertEqual(len(packed), 1)
+        payload = evidence.source_payload('head', 'base', 'sol', 1, 1, packed[0], compact=True)
+        ranges = [{key: value for key, value in row.items() if key != 'content'} for row in packed[0]]
+        shard = {'compact': True, 'ranges': ranges}
+        self.assertEqual(evidence.source_shard_entries(shard, payload), packed[0])
+        payload['entries'][1]['line_end'] = 2
+        with self.assertRaisesRegex(ValueError, 'range identity mismatch'):
+            evidence.source_shard_entries(shard, payload)
+
+    def test_owner_share_can_hold_only_mechanical_paths(self):
+        fixture = self.fixture()
+        evidence = load_evidence()
+        full = {'src/feature.py': b'code\n', 'yarn.lock': b'lockfile\n'}
+        components = [{'id': 'feature', 'files': ['src/feature.py']}]
+        seats = ['sol-s1', 'sol-s2']
+        assignments = {}
+        for seat, path, ids in zip(seats, full, (['feature'], [])):
+            patch = fixture.session / f'{seat}.patch'
+            patch.write_bytes(full[path])
+            assignments[seat] = {'share_of': 'sol', 'scope': 'share', 'components': ids,
+                                 'share_paths': [path], 'patch': str(patch)}
+        manifest = {'phase': 'discovery', 'mechanical_owner': 'sol', 'paths': list(full),
+                    'semantic_paths': ['src/feature.py'], 'assignments': assignments,
+                    'shares': {'sol': {'seats': seats, 'components': ['feature']}}}
+        evidence.validate_share_assignments(manifest, full, components, None)
+        manifest['semantic_paths'].append('yarn.lock')
+        with self.assertRaisesRegex(ValueError, 'capacity share paths do not follow its components'):
+            evidence.validate_share_assignments(manifest, full, components, None)
+
     def test_missing_import_target_still_refuses_before_manifest_publication(self):
         fixture = self.fixture()
         fixture.write('Cargo.toml', '[package]\nname = "fixture_game"\nversion = "0.1.0"\n')
