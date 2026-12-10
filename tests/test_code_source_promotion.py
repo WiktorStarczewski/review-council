@@ -287,6 +287,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
         self.assertEqual({row['blob_tree'] for row in literal_shard_ranges(ordinary)}, {base, snapshot})
         reused = plan(reuse_patch_navigation=True)
         self.assertTrue(reused['patch_backed_navigation_reused'])
+        self.assertFalse(reused['seats'][seat]['source_read_required'])
         patch_rows = reused['seats'][seat]['required_source_ranges']
         self.assertEqual(len(patch_rows), 1)
         current = patch_rows[0]
