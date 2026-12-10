@@ -38,6 +38,9 @@ jobs:
       - name: Complete code source proof regressions
         if: always()
         run: python3 -m unittest discover -s tests -p test_code_source_promotion.py -v
+      - name: Scoped fix-plan citation regression
+        if: always()
+        run: bash plugins/review-council/tests/run-tests.sh scoped_plan_cites_frozen_source_or_inline_plan
       - name: Search pipeline bound regressions
         if: always()
         run: python3 -m unittest discover -s tests -p test_search_pipeline_bounds.py -v
