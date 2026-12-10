@@ -4635,8 +4635,8 @@ def pack_capacity_shares(components, costs, mechanical, capacity):
         row['ids'].add(component['id'])
         row['used'] += cost
     for path, cost in mechanical:
-        row = min(bins, key=lambda value: value['used'])
-        if row['used'] + cost > capacity:
+        row = min(bins, key=lambda value: value['used'], default=None)
+        if row is None or row['used'] + cost > capacity:
             row = {'ids': set(), 'paths': [], 'used': 0.0}
             bins.append(row)
         row['paths'].append(path)
@@ -4663,7 +4663,7 @@ def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=F
 
 def split_full_state_owner(session, roster, owner, scope, components, patches, categories,
                            patch_set, measure, instruction_bytes=0, specialist_costs=None,
-                           force_measure=False):
+                           force_measure=False, reuse_patch_navigation=False):
     """(shares, budget) when the full-state owner's assignment would overflow the least context any
     seat on its replacement chain may fill, else (None, None): the owner's components and mechanical
     files packed into the fewest capacity shares. `measure` plans the owner's source context.
@@ -4672,6 +4672,22 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
     if owner_budget is None or not components:
         return None, None
     budget = chain_context_floor(session, roster, owner_budget)
+    if reuse_patch_navigation:
+        groups = {}
+        for component in components:
+            groups.setdefault(component['specialists'][0], []).append(component)
+        shares = [{'components': [component['id'] for component in group],
+                   'paths': sorted(path for component in group for path in component['files'])}
+                  for group in groups.values()]
+        raw_limit, _ = patch_chunk_limits(scope['adapter'])
+        mechanical = sorted(
+            (path, sum(context_budget.read_tokens(chunk, 'patch')
+                       for chunk in patch_chunk_sizes(len(patch), raw_limit)))
+            for path, patch in patches.items() if categories[path] != 'semantic')
+        capacity = budget - context_budget.fixed_context_tokens(instruction_bytes)
+        shares.extend({'components': [], 'paths': sorted(paths)} for _, paths in
+                      pack_capacity_shares([], {}, mechanical, capacity))
+        return (shares, budget) if len(shares) > 1 else (None, None)
     patch_tokens = scope['patch_bytes'] / context_budget.READ_BYTES_PER_TOKEN
     extra_tokens = context_budget.extra_instruction_tokens(instruction_bytes)
     if not force_measure and (patch_tokens + extra_tokens) * 100 <= budget * SHARE_MEASURE_PERCENT:
@@ -5463,7 +5479,7 @@ def compact_source_packets(snapshot, base_tree, seat, limit, shards, required, s
 
 def plan_source_context(snapshot, base_tree, evidence, components, assigned, owner, prefix,
                         source_inputs, enabled=True, plan_clusters=None, patch_bodies=None,
-                        compact=False):
+                        compact=False, reuse_patch_navigation=False):
     """Plan canonical ranges and packing from frozen inputs without artifact bodies.
 
     A required range whose snapshot lines all lie in the new side of the seat's own assigned
@@ -5486,6 +5502,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
               'packet_batch_limit': SOURCE_PACKET_BATCH_LIMIT, 'seats': {}}
     if compact:
         result['compact_proofs'] = True
+    if reuse_patch_navigation:
+        result['patch_backed_navigation_reused'] = True
 
     generated_caller_cache = {}
     def unchanged_generated_caller(path):
@@ -5909,21 +5927,42 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             else:
                 retained.append(row)
         omitted_source_ranges = retained
-        required_ranges = sorted(
-            required_ranges,
-            key=lambda row: (row['path'], row['blob_tree'], row['line_start'],
-                             row['line_end'], row['priority']))
         patch_index = (patch_new_side_index(patch_bodies[seat])
                        if patch_bodies is not None else {})
-        for required in required_ranges:
+
+        def bind_patch_proof(required):
             kind, choice = source_choice(required['path'], required['blob_tree'])
             if (required['blob_tree'] != snapshot or kind != 'source' or choice[2] != snapshot
                     or choice[0] != (required['blob_mode'], required['blob_oid'])):
-                continue
+                return False
             proof = patch_proof(patch_index, required, choice[1])
-            if proof is not None:
-                required['patch_proof'] = proof
-                required['segments'] = []
+            if proof is None:
+                return False
+            required['patch_proof'] = proof
+            required['segments'] = []
+            return True
+
+        for required in required_ranges:
+            bind_patch_proof(required)
+        if reuse_patch_navigation:
+            retained_shards = []
+            for shard in shards:
+                kept = []
+                for row in shard:
+                    # Keep these cache keys distinct from the omitted rows' nonnegative indices.
+                    required = (promotion(-1 - row['priority'], row)
+                                if row['blob_tree'] == snapshot else None)
+                    if required is None or not bind_patch_proof(required):
+                        kept.append(row)
+                        continue
+                    required_ranges.append(required)
+                    for reason in row['reasons']:
+                        omitted[reason.split(':', 1)[0]] += 1
+                if kept:
+                    retained_shards.append(kept)
+            shards = retained_shards
+        required_ranges.sort(key=lambda row: (row['path'], row['blob_tree'], row['line_start'],
+                                              row['line_end'], row['priority']))
         navigation_count = len(shards)
         if compact:
             extra, required_ranges = compact_source_packets(
@@ -5969,13 +6008,15 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
 
 
 def source_context(repo, snapshot, base_tree, evidence, components, assigned, owner, prefix,
-                   enabled=True, plan_clusters=None, patch_bodies=None, compact=False):
+                   enabled=True, plan_clusters=None, patch_bodies=None, compact=False,
+                   reuse_patch_navigation=False):
     if enabled:
         evidence = source_context_evidence(repo, snapshot, evidence)
     inputs = (source_context_inputs(repo, snapshot, base_tree, evidence, components, plan_clusters)
               if enabled else ({}, {}, {}, {}))
     context = plan_source_context(snapshot, base_tree, evidence, components, assigned, owner,
-                                  prefix, inputs, enabled, plan_clusters, patch_bodies, compact)
+                                  prefix, inputs, enabled, plan_clusters, patch_bodies, compact,
+                                  reuse_patch_navigation)
     blobs = inputs[2]
     lines = dict(inputs[3])
 
@@ -6128,12 +6169,25 @@ def compile_task_capacity(assignments, patch_sets, context, plan_clusters=None,
         if proof_partitions is not None:
             seats[seat]['proof_partitions'] = proof_partitions
         if context_budgets is not None:
+            patch_backed_navigation = (context.get('patch_backed_navigation_reused', False)
+                                       and assignment['adapter'] == 'codex')
+            reference_tokens = 0
+            if patch_backed_navigation:
+                references = [context_budget.PATCH_REFERENCE_HEADING]
+                references.extend(
+                    context_budget.compact_patch_reference(
+                        row['path'], row['line_start'], row['line_end'],
+                        row['patch_proof']['patch_line_start'], row['patch_proof']['patch_line_end'])
+                    for row in packet['required_source_ranges'] if row.get('patch_proof'))
+                reference_tokens = math.ceil(context_budget.context_tokens(
+                    b'\n'.join(references) + b'\n', context_budget.PROMPT_BYTES_PER_TOKEN))
             seats[seat]['projected_context_tokens'] = context_budget.projected_context_tokens(
                 patch_read_sizes(assignment, patch_set),
                 [shard['bytes'] for shard in packet['shards']],
                 [segment['raw_bytes'] for row in packet['required_source_ranges']
                  for segment in row['segments']],
-                instruction_bytes=instruction_bytes)
+                headroom=not patch_backed_navigation,
+                instruction_bytes=instruction_bytes) + reference_tokens
             seats[seat]['context_budget_tokens'] = context_budgets.get(seat)
     capacity = {
         'schema_version': 2 if model_budgets else 1,
@@ -6352,7 +6406,8 @@ def validate_source_context_snapshot(repo, session, manifest, canonical_changes=
                 manifest['components'], ordered_assignments,
                 source_packet_owner(manifest, mirror),
                 'r' + manifest['label'], inputs, True, clusters,
-                assigned_patch_bodies(session, manifest), compact=context.get('compact_proofs', False))
+                assigned_patch_bodies(session, manifest), compact=context.get('compact_proofs', False),
+                reuse_patch_navigation=context.get('patch_backed_navigation_reused', False))
         else:
             canonical = cached['canonical']
         identity_keys = ('path', 'blob_tree', 'blob_oid', 'blob_mode', 'line_start',
@@ -6662,13 +6717,17 @@ def validate_source_context(session, manifest, evidence):
     context = manifest.get('source_context')
     if expand_source_context(evidence.get('source_context')) != context or not isinstance(context, dict):
         raise ValueError('evidence/manifest mismatch: source_context')
-    if set(context) - {'compact_proofs'} != {'schema_version', 'enabled', 'snapshot_tree', 'base_tree',
+    if set(context) - {'compact_proofs', 'patch_backed_navigation_reused'} != {
+            'schema_version', 'enabled', 'snapshot_tree', 'base_tree',
                         'max_shard_bytes', 'packet_batch_limit', 'seats'}:
         raise ValueError('invalid source context structure')
     compact_proofs = context.get('compact_proofs', False)
+    reuse_patch_navigation = context.get('patch_backed_navigation_reused', False)
     if (context['schema_version'] != 3 or type(context['enabled']) is not bool
             or ('compact_proofs' in context and (compact_proofs is not True
                 or not context['enabled'] or manifest['phase'] == 'plan'))
+            or ('patch_backed_navigation_reused' in context and (reuse_patch_navigation is not True
+                or not compact_proofs or manifest['phase'] in ('numeric', 'plan')))
             or context['snapshot_tree'] != manifest['snapshot_tree']
             or context['base_tree'] != manifest['base_tree']
             or context['max_shard_bytes'] != SOURCE_CONTEXT_LIMIT
@@ -6682,8 +6741,13 @@ def validate_source_context(session, manifest, evidence):
     integration = integration_seats(assigned, manifest['mechanical_owner'])
     mirror = replacement_mirror(session, manifest)
     if mirror is not None:
+        if reuse_patch_navigation != mirror['manifest']['source_context'].get(
+                'patch_backed_navigation_reused', False):
+            raise ValueError('patch-backed navigation does not reproduce the parent assignment')
         if evidence.get('source_context_hunks') != mirrored_context_hunks(mirror, context['enabled']):
             raise ValueError('source context hunks do not reproduce the parent assignment')
+    elif reuse_patch_navigation and any(a['adapter'] != 'codex' for a in assigned.values()):
+        raise ValueError('patch-backed navigation fallback requires a Codex panel')
     elif 'source_context_hunks' in evidence and (
             not context['enabled'] or manifest['phase'] != 'verification'
             or manifest['fallback_reason']
@@ -8497,16 +8561,27 @@ def prepare(args):
                     try:
                         return _prepare_locked(args, session, compact=True)
                     except ContextCapacityError as error:
-                        if not error.repack:
+                        codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
+                                       and all(seat['adapter'] == 'codex' for seat in
+                                               read_json(session / 'roster.json')['seats']))
+                        if error.repack:
+                            PREPARE_PROGRESS['refusals'] = None
+                            prepare_stage('compact source proof repartition')
+                            try:
+                                return _prepare_locked(args, session, compact=True, group_shares=False)
+                            except ContextCapacityError:
+                                if not codex_panel:
+                                    raise
+                        elif not codex_panel:
                             raise
                         PREPARE_PROGRESS['refusals'] = None
-                        prepare_stage('compact source proof repartition')
-                        return _prepare_locked(args, session, compact=True, group_shares=False)
+                        prepare_stage('patch-backed source navigation retry')
+                        return _prepare_locked(args, session, compact=True, reuse_patch_navigation=True)
     finally:
         PREPARE_PROGRESS['active'] = False
 
 
-def _prepare_locked(args, session, compact=False, group_shares=True):
+def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False):
     progress = prepare_pr_progress(args, session)
     validate_pinned_pr_checkout(scope(session), progress)
     repo = Repository(session)
@@ -8554,6 +8629,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
     chunk_mode, source_context_enabled = evidence_modes(os.environ, parent_manifest)
     if parent_manifest is not None:
         compact = parent_manifest['source_context'].get('compact_proofs', False)
+        reuse_patch_navigation = parent_manifest['source_context'].get('patch_backed_navigation_reused', False)
     source_head = args.head
     pinned_pr_number = repo.scope.get('REV_PR_NUMBER')
     pinned_pr_head = progress['head'] if progress else repo.scope.get('REV_PR_HEAD')
@@ -8837,6 +8913,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             plan_patch_basis = changed
     if not basis and not fallback and args.phase not in ('repair', 'numeric'):
         fallback = 'no semantic components'; use_delta = False
+    if use_delta:
+        reuse_patch_navigation = False
     if args.phase == 'plan':
         plan_assignments, plan_delta_assignments = split_plan_cluster_assignments(
             chosen, owner, plan_clusters)
@@ -8906,6 +8984,9 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             scopes[seat]['plan_clusters'] = plan_assignments[seat]
             scopes[seat]['delta_clusters'] = plan_delta_assignments[seat]
             scopes[seat]['delta_paths'] = sorted(paths) if mode != 'full' else []
+    if (reuse_patch_navigation and parent_manifest is None
+            and any(scope['adapter'] != 'codex' for scope in scopes.values())):
+        raise ValueError('patch-backed navigation fallback requires a Codex panel')
     patch_sets, patch_chunk_artifacts = patch_sets_for(
         scopes, patch_bodies, prefix, chunk_mode)
     prepared_search_bytes = 0
@@ -8970,7 +9051,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
                 prefix, source_context_enabled, None, patch_bodies, compact)[0],
             instruction_bytes=len(instruction_packet),
             specialist_costs=specialist_context_costs if compact and group_shares else None,
-            force_measure=compact)
+            force_measure=compact, reuse_patch_navigation=reuse_patch_navigation)
         if shares:
             scopes, share_bodies, share_artifacts = apply_capacity_shares(
                 session, prefix, owner, scopes, patch_map, shares)
@@ -8984,7 +9065,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
     data['source_context'], source_artifacts = source_context(
         repo, snapshot, base_tree, data, components, scopes,
         source_packet_owner({'mechanical_owner': owner}, mirror), prefix, source_context_enabled,
-        plan_clusters, patch_bodies, compact)
+        plan_clusters, patch_bodies, compact, reuse_patch_navigation)
     patch_chunks_effective_mode = chunk_mode
     prepare_stage('capacity')
     context_budgets = {seat: context_budget.seat_budget_tokens(
@@ -9363,6 +9444,8 @@ def render_seat(manifest, mh, seat, plan_source, snapshot_entries=None):
                   + 'listed packet per turn in exact order.')
         for shard in context['shards']:
             print('Source context packet: ' + str(Path(manifest['session']) / shard['artifact']))
+        if manifest['source_context'].get('patch_backed_navigation_reused'):
+            print('Patch-backed navigation reused: true')
         for row in context['required_source_ranges']:
             identity = (row['path'] + ':' + str(row['line_start']) + '-'
                         + str(row['line_end']) + ' tree ' + row['blob_tree'] + ' blob ' + row['blob_oid']
