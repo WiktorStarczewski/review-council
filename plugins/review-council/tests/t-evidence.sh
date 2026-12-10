@@ -942,11 +942,12 @@ def fixture(name='repo', object_format=None, adapter='agent'):
         def prepare(label='1', phase='discovery', *extra, **kw):
             call('prepare', session, label, '--phase', phase, *extra, **kw)
             return json.loads((session / f'r{label}-evidence.manifest.json').read_text())
-        def finish(label='1'):
+        def finish(label='1', findings=None):
             mpath = session / f'r{label}-evidence.manifest.json'
             for seat in json.loads(mpath.read_text())['assignments']:
                 (session / f'r{label}-{seat}.prompt.md').write_text(call('render', mpath, seat))
-                (session / f'r{label}-{seat}.json').write_text('{"summary":"verified","findings":[]}')
+                (session / f'r{label}-{seat}.json').write_text(json.dumps({
+                    'summary': 'verified', 'findings': (findings or {}).get(seat, [])}))
                 (session / f'r{label}-{seat}.exit').write_text('0\n')
                 write_agent_audit(session, label, seat)
             call('receipt', session, label)
@@ -1617,6 +1618,8 @@ def verification_capacity_partitions_connected_specialist():
                            for line in range(330))
             result = f'rule_{index - 1:02d}()' if imported else 'value_000'
             write(path, imported + f'def rule_{index:02d}():\n' + body + f'    return {result}\n')
+        write('test_cross.py', 'from node_00 import rule_00\nfrom node_07 import rule_07\nassert rule_00() == rule_07()\n')
+        paths.append('test_cross.py')
         (session / 'files.txt').write_text('\n'.join(['main.py', *paths]) + '\n')
         (session / 'untracked.txt').write_text('\n'.join(paths) + '\n')
 
@@ -1676,13 +1679,49 @@ def verification_capacity_partitions_connected_specialist():
             assert row['projected_context_tokens'] <= limit
         call('verify', path, env=tight)
 
+        test_component = next(c for c in whole['components'] if 'test_cross.py' in c['files'])
+        assert test_component['id'] != component['id']
+        integration = [physical for physical, logical in launch if logical == owner]
+        test_owner = next(physical for physical in integration if 'test_cross.py' in scopes[physical]['share_paths'])
+        other_end = {'node_00.py', 'node_07.py'} - set(scopes[test_owner]['share_paths'])
+        assert other_end and other_end <= packet_paths(test_owner)
+        packet = bounded['source_context']['seats'][test_owner]
+        rows = [row for shard in packet['shards'] for row in shard['ranges']] + packet['required_source_ranges']
+        assert all(any(row['path'] == peer and 'declaration:partition-interface' in row['reasons']
+                       for row in rows) for peer in other_end)
+
+        original = path.read_bytes()
+        expanded = module.expand_manifest(json.loads(original))
+        old_limit = module.MANIFEST_MAX_BYTES
+        try:
+            module.MANIFEST_MAX_BYTES = len(original) - 1
+            compact = module.manifest_bytes(expanded)
+            assert len(compact) <= module.MANIFEST_MAX_BYTES and json.loads(compact) == json.loads(original)
+        finally:
+            module.MANIFEST_MAX_BYTES = old_limit
+        path.write_bytes(compact)
+        call('verify', path, env=tight)
+        path.write_bytes(original)
+
         original_roster = {row['seat']: row for row in roster['seats']}
         for physical, logical in launch:
             realized = module.executor_row_for_manifest(session, bounded, physical)
             assert {key: realized.get(key) for key in ('adapter', 'model', 'effort')} == {
                 key: original_roster[logical].get(key) for key in ('adapter', 'model', 'effort')}
         first = next(physical for physical, logical in launch if logical == specialist)
-        original = path.read_bytes()
+        for bad_seat in (first, 'extra-proof'):
+            invalid_roster = {'seats': [*roster['seats'], dict(original_roster[specialist],
+                                                            seat=bad_seat, extra=True)]}
+            tampered = json.loads(original)
+            if bad_seat != first:
+                tampered['shares'][bad_seat] = {'seats': [bad_seat + '-s1', bad_seat + '-s2'],
+                                                'components': [component['id']]}
+            try:
+                module.with_manifest_shares(invalid_roster, tampered)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('share identity resolves outside the frozen core: ' + bad_seat)
         for corruption in ('missing', 'paths', 'model'):
             tampered = json.loads(original)
             if corruption == 'missing':
@@ -1695,9 +1734,20 @@ def verification_capacity_partitions_connected_specialist():
             call('verify', path, good=False, env=tight)
         path.write_bytes(original)
 
-        finish('bounded')
+        finding_path = scopes[first]['share_paths'][0]
+        finish('bounded', {first: [{'severity': 'P2', 'file': finding_path, 'line_start': 1, 'line_end': 1,
+            'claim': 'Prior interface finding', 'evidence': 'Fixture anchor.', 'suggested_fix': 'Verify routing.',
+            'confidence': 0.9}]})
         coverage = json.loads(call('current-coverage', session))
         assert coverage['eligible'] is True and coverage['snapshot_tree'] == whole['snapshot_tree'], coverage
+        sealed = json.loads((session / 'rbounded-coverage.receipt.json').read_bytes())
+        assert [finding['owners'] for finding in sealed['findings']] == [[first]]
+        write(finding_path, (root / finding_path).read_text() + '\n\ndef verify_prior_finding():\n    return 1\n')
+        follow_up = prepare('follow-up', 'verification', *assign, env=roomy)
+        assert follow_up['predecessor']['receipt'] == 'rbounded-coverage.receipt.json'
+        reviewed_path = next(c for c in follow_up['components'] if finding_path in c['files'])
+        assert reviewed_path['prior_owners'] == [specialist]
+        call('verify', session / 'rfollow-up-evidence.manifest.json', env=roomy)
 
 def verification_delta_retains_restored_path_source_context():
     verification_source_context_change('restored')
