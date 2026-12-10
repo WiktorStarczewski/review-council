@@ -263,7 +263,7 @@ session = Path(os.environ['SHIM_STAGE_DIR']).resolve().parent
 root = Path(os.environ['ROOT']).resolve()
 commands = [line[len('Read exactly: '):] for line in prompt.splitlines()
             if line.startswith('Read exactly: ')]
-# SHIM_STAGE_SLIP=<call>:<under|none|dup>[,...] makes a stage turn skip or repeat its last read.
+# SHIM_STAGE_SLIP=<call>:<under|none|dup|unassigned>[,...] alters a prepared stage turn.
 slips = dict(entry.split(':', 1) for entry in os.environ.get('SHIM_STAGE_SLIP', '').split(',')
              if entry)
 slip = slips.get(call_number)
@@ -273,6 +273,8 @@ elif slip == 'none':
     commands = []
 elif slip == 'dup':
     commands = commands + commands[-1:]
+elif slip == 'unassigned':
+    commands.append('cat -- ' + shlex.quote(str(session / 'r1-evidence.json')))
 for index, command in enumerate(commands, 1):
     words = shlex.split(command)
     window = re.fullmatch(r'([0-9]+),([0-9]+)p', words[2]) if len(words) == 4 and words[:2] == ['sed', '-n'] else None
