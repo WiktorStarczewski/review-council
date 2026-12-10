@@ -1098,6 +1098,8 @@ def bounded_navigation_markdown():
         assert len(packet) <= 16384
         assert huge.encode() not in packet
         assert b'complete list SHA-256:' in packet and b'Omitted:' in packet
+        assert b'r1-evidence.json' not in packet and b'complete list in JSON' not in packet, \
+            'review navigation must not direct seats to the unassigned facts JSON'
 
         sections = ('symbols', 'call_sites', 'related_tests', 'unresolved_imports', 'gates', 'instructions')
         data = {section: [{'path': f'file{index}.ts', 'detail': 'x' * 900}
