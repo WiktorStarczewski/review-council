@@ -167,6 +167,50 @@ class CodeSourcePromotionTests(unittest.TestCase):
             fixture.write(path, (fixture.root / path).read_text().replace('assert "old', 'assert "new'))
         self.assert_full_proof(fixture, {path: (2, 2) for path in paths})
 
+    def test_large_import_chain_keeps_cross_group_proof_within_context_budget(self):
+        fixture = self.fixture()
+        paths = [f'src/module{index:02d}.py' for index in range(12)]
+        for index, path in enumerate(paths):
+            successor = index + 1 if index != len(paths) - 1 else index - 1
+            fixture.write(path, f'from src.module{successor:02d} import read{successor:02d}\n'
+                          f'def read{index:02d}():\n    return read{successor:02d}()\n')
+        fixture.freeze()
+        for path in paths:
+            source = (fixture.root / path).read_text()
+            body = ''.join(f'    value_{line:03d} = "{line:03d}-' + 'x' * 128 + '"\n'
+                           for line in range(280))
+            fixture.write(path, source.replace('    return', body + '    return'))
+        model = 'gpt-6.2-sol'
+        (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
+            {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+            for seat in ('sol', 'second', 'third', 'fourth')
+        ]}))
+        catalog = fixture.session.parent / 'models.json'
+        catalog.write_text(json.dumps({'models': [{
+            'slug': model, 'visibility': 'list', 'context_window': 360_000,
+            'effective_context_window_percent': 100,
+        }]}))
+        fixture.env['REVIEW_COUNCIL_CODEX_MODELS_CACHE'] = str(catalog)
+
+        process = fixture.prepare()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        evidence = load_evidence()
+        manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
+        self.assertEqual(manifest['paths'], paths)
+        index = {tuple(component['files']): component for component in manifest['components']}
+        self.assertIn(tuple(paths[-2:]), index)
+        self.assertTrue(manifest.get('shares'))
+        edge = {'source': paths[0], 'target': paths[1], 'kind': 'local-import'}
+        self.assertIn(edge, index[(paths[0],)]['edges'])
+        self.assertIn(edge, index[(paths[1],)]['edges'])
+        facts = json.loads((fixture.session / 'r1-evidence.json').read_text())
+        for seat, assignment in manifest['assignments'].items():
+            capacity = manifest['task_capacity']['seats'][seat]
+            self.assertLessEqual(capacity['projected_context_tokens'], capacity['context_budget_tokens'], seat)
+            packet = manifest['source_context']['seats'][seat]
+            residual, _ = evidence.code_proof_obligations(assignment, manifest['components'], facts, packet)
+            self.assertEqual(residual, [], seat)
+
     def test_missing_import_target_still_refuses_before_manifest_publication(self):
         fixture = self.fixture()
         fixture.write('Cargo.toml', '[package]\nname = "fixture_game"\nversion = "0.1.0"\n')
