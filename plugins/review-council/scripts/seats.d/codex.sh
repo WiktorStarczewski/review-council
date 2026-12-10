@@ -4,8 +4,8 @@
 # Called by rev-seat.sh with the adapter environment contract:
 #   SEAT MODEL EFFORT MODE ROOT PROMPT SCHEMA OUT LOG RAW BASE
 # Streams the CLI's events to $RAW, one summarised line each to $LOG, leaves findings JSON at $OUT,
-# and exits with the CLI's own exit code, or 8 for a staged or review-turn audit rejection with a
-# refusal marker in the log. Validation, retries and failure classification are the
+# and reserves exit 8 for a staged or review-turn audit rejection. A provider exit 8 is
+# returned as a general execution failure. Validation, retries and failure classification are the
 # wrapper's job - this file is only the invocation and the quirks that come with it.
 #
 # Quirks that live here:
@@ -83,6 +83,7 @@ if [ "${MODE:-}" = review ]; then
       --json --output-schema "$SCHEMA" -o "$OUT" $GITCHECK </dev/null ) 2>>"$LOG" \
     | tee "$RAW" | python3 -u "$SUMMARY" codex "$OUT" >> "$LOG"
   rc=${PIPESTATUS[0]}
+  [ "$rc" -ne 8 ] || rc=1
 else
   STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/review-council-codex-stages.XXXXXX") || exit 1
   stage_helper() {
@@ -164,6 +165,7 @@ else
         | python3 -u "$SUMMARY" codex "$OUT" >> "$LOG"
     fi
     rc=${PIPESTATUS[0]}
+    [ "$rc" -ne 8 ] || rc=1
     return "$rc"
   }
 

@@ -351,8 +351,7 @@ fi
 
 # Replay a Codex adapter audit refusal over the original stream before classifying the seat.
 AUDIT_REFUSED=0
-if [ "$ADAPTER" = codex ] && [ "$rc" -eq 8 ] &&
-  grep -Eq '^codex adapter: (review turn ran a command the read audit rejects \([a-z0-9-]+\)|prepared evidence read audit rejected the stream: .+)$' "$LOG"; then
+if [ "$ADAPTER" = codex ] && [ "$rc" -eq 8 ]; then
   AUDIT_REFUSED=1
 fi
 
