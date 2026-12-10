@@ -1596,6 +1596,10 @@ def verification_delta_capacity_retries_cumulative_shares():
         assert {recovered['assignments'][seat]['scope'] for seat in set(seats) - {owner}} == {'semantic'}
         call('verify', recovered_path, env=tight)
         assert all(path.read_bytes() == raw for path, raw in historical.items())
+        finish('recovered')
+        coverage = json.loads(call('current-coverage', session))
+        assert coverage['eligible'] is True and coverage['snapshot_tree'] == delta['snapshot_tree'], coverage
+        assert all(path.read_bytes() == raw for path, raw in historical.items() if path != head)
 
 def verification_delta_retains_restored_path_source_context():
     verification_source_context_change('restored')

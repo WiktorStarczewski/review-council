@@ -4645,12 +4645,14 @@ def pack_capacity_shares(components, costs, mechanical, capacity):
 
 
 class ContextCapacityError(ValueError):
-    def __init__(self, message, repack=False):
+    def __init__(self, message, repack=False, delta_source=None):
         super().__init__(message)
         self.repack = repack
+        self.delta_source = delta_source
 
 
-def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=False):
+def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=False,
+                             delta_source=None):
     """Refuse an assignment no seat on the chain can hold, naming what cannot be split further."""
     PREPARE_PROGRESS['refusals'] = [{
         'seat': seat, 'kind': 'context-capacity', 'budget_tokens': budget,
@@ -4658,7 +4660,8 @@ def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=F
     detail = (f'; {", ".join(files)} alone needs ~{cost} tokens and cannot be split'
               if cost is not None else '')
     raise ContextCapacityError(
-        f'seat {seat} needs ~{projected} tokens of context before review, over {budget}{detail}', repack)
+        f'seat {seat} needs ~{projected} tokens of context before review, over {budget}{detail}',
+        repack, delta_source)
 
 
 def split_full_state_owner(session, roster, owner, scope, components, patches, categories,
@@ -8553,42 +8556,60 @@ def prepare(args):
             with session_input_lock(session):
                 validate_standard_inputs(session, require_all=True)
                 try:
-                    return _prepare_locked(args, session)
-                except ContextCapacityError:
-                    if (args.phase not in ('discovery', 'risk', 'verification')
-                            or os.environ.get('REV_SOURCE_CONTEXT') != '1'):
+                    return _prepare_with_capacity_retries(args, session)
+                except ContextCapacityError as error:
+                    if error.delta_source is None:
                         raise
                     PREPARE_PROGRESS['refusals'] = None
-                    prepare_stage('compact source proof retry')
-                    try:
-                        return _prepare_locked(args, session, compact=True)
-                    except ContextCapacityError as error:
-                        previous_error = error
-                        if error.repack:
-                            PREPARE_PROGRESS['refusals'] = None
-                            prepare_stage('compact source proof repartition')
-                            try:
-                                return _prepare_locked(args, session, compact=True, group_shares=False)
-                            except ContextCapacityError as repartition_error:
-                                previous_error = repartition_error
-                        roster = read_json(session / 'roster.json')['seats']
-                        codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
-                                       and all(seat['adapter'] == 'codex' for seat in roster if not seat.get('extra')))
-                        if not codex_panel:
-                            raise previous_error from None
-                        previous_refusals = PREPARE_PROGRESS['refusals']
-                        PREPARE_PROGRESS['refusals'] = None
-                        prepare_stage('patch-backed source navigation retry')
-                        try:
-                            return _prepare_locked(args, session, compact=True, reuse_patch_navigation=True)
-                        except ContextCapacityError:
-                            PREPARE_PROGRESS['refusals'] = previous_refusals
-                            raise previous_error from None
+                    prepare_stage('cumulative verification after delta capacity refusal')
+                    return _prepare_with_capacity_retries(args, session, error.delta_source)
     finally:
         PREPARE_PROGRESS['active'] = False
 
 
-def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False):
+def _prepare_with_capacity_retries(args, session, cumulative_source=None):
+    def attempt(**options):
+        return _prepare_locked(args, session, cumulative_source=cumulative_source, **options)
+
+    try:
+        return attempt()
+    except ContextCapacityError:
+        if (args.phase not in ('discovery', 'risk', 'verification')
+                or os.environ.get('REV_SOURCE_CONTEXT') != '1'):
+            raise
+    PREPARE_PROGRESS['refusals'] = None
+    prepare_stage('compact source proof retry')
+    try:
+        return attempt(compact=True)
+    except ContextCapacityError as error:
+        # Delta routing disables both capacity shares and patch-backed navigation.
+        if error.delta_source is not None:
+            raise
+        previous_error = error
+        if error.repack:
+            PREPARE_PROGRESS['refusals'] = None
+            prepare_stage('compact source proof repartition')
+            try:
+                return attempt(compact=True, group_shares=False)
+            except ContextCapacityError as repartition_error:
+                previous_error = repartition_error
+        roster = read_json(session / 'roster.json')['seats']
+        codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
+                       and all(seat['adapter'] == 'codex' for seat in roster if not seat.get('extra')))
+        if not codex_panel:
+            raise previous_error from None
+        previous_refusals = PREPARE_PROGRESS['refusals']
+        PREPARE_PROGRESS['refusals'] = None
+        prepare_stage('patch-backed source navigation retry')
+        try:
+            return attempt(compact=True, reuse_patch_navigation=True)
+        except ContextCapacityError:
+            PREPARE_PROGRESS['refusals'] = previous_refusals
+            raise previous_error from None
+
+
+def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False,
+                    cumulative_source=None):
     progress = prepare_pr_progress(args, session)
     validate_pinned_pr_checkout(scope(session), progress)
     repo = Repository(session)
@@ -8830,6 +8851,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
     prior = (prior_coverage(session, repo, base_tree) if args.phase in ('verification', 'plan')
              else {'status': 'absent', 'coverage': None, 'reason': None})
     previous = prior['coverage']
+    source_binding = (base_tree, snapshot, source, snapshot_unsafe, inputs, progress,
+                      previous['coverage_reference'] if previous else None)
+    if cumulative_source is not None and source_binding != cumulative_source:
+        raise ValueError('verification source changed after delta capacity refusal')
     fallback = prior['reason']
     delta = b''; delta_unsafe = []; delta_categories = {}; delta_hunks = []; changes = []
     if previous and args.phase in ('verification', 'plan'):
@@ -8841,7 +8866,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             fallback = 'missing bundle or full-state assignment'
         elif prior['status'] == 'invalid':
             fallback = prior['reason']
-        elif not previous:
+        elif not previous or cumulative_source is not None:
             pass
         elif previous['snapshot_tree'] == snapshot:
             pass
@@ -9101,6 +9126,9 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             patch_chunks_effective_mode = '1'
     if capacity_failures:
         PREPARE_PROGRESS['refusals'] = capacity_refusal_rows(task_capacity)
+        if use_delta and not any(row['unrepresentable_import_proofs']
+                                 for row in task_capacity['seats'].values()):
+            raise ContextCapacityError(capacity_failures[0], delta_source=source_binding)
         raise ValueError(capacity_failures[0])
     for seat, assignment in scopes.items():
         projected = task_capacity['seats'][seat].get('projected_context_tokens')
@@ -9113,7 +9141,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         if budget is not None and projected > budget:
             paths = assignment.get('share_paths') or sorted(seat_assigned_files(assignment, components))
             context_capacity_refusal(seat, projected, budget, paths,
-                                     repack=bool(compact and group_shares and assignment.get('share_of')))
+                                     repack=bool(compact and group_shares and assignment.get('share_of')),
+                                     delta_source=source_binding if use_delta else None)
     if args.phase == 'plan':
         clusters_by_id = {cluster['id']: cluster for cluster in plan_clusters}
         for seat, assignment in scopes.items():
