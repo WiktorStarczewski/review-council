@@ -318,3 +318,50 @@ PLAN
       'cite the numbered line in `r1p-plan.md`'
   )
 }
+
+test_scoped_code_prompts_cite_frozen_source() {
+  ( local R="$T/scoped-code-root" S="$T/scoped-code-session" TSV="$T/scoped-code.tsv"
+    panel_prompt_fixture "$R" "$S" "$TSV" || return
+    python3 - "$S/scope.env" <<'PY_SCOPE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("REV_SCOPE='branch'", "REV_SCOPE='a.txt'"))
+PY_SCOPE
+    printf 'connected source added outside the scope\n' > "$R/sibling.txt"
+    local phase label lens manifest prompt
+    for phase in discovery verification; do
+      if [ "$phase" = discovery ]; then
+        label=1
+        lens=simplicity
+        manifest=$(REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" "$label" --phase "$phase") || return
+      else
+        label=2
+        lens=correctness-boundaries
+        manifest=$(panel_prompt_prepare "$S" "$label" "$phase") || return
+      fi
+      prompt=$("$SCRIPTS/rev-prompt.sh" "$S" "$label" sol "$lens" check --evidence "$manifest") || return
+      assert_grep "$phase limits findings to the frozen code scope" "$prompt" \
+        'Cite the scoped cause in the frozen source'
+      assert_grep "$phase explains where to record a sibling-only defect" "$prompt" \
+        'Record a defect entirely in a live sibling file in the summary'
+    done
+  )
+}
+
+test_whole_tree_path_alias_keeps_full_citations() {
+  ( local R="$T/whole-tree-root" S="$T/whole-tree-session" TSV="$T/whole-tree.tsv"
+    panel_prompt_fixture "$R" "$S" "$TSV" || return
+    python3 - "$S/scope.env" <<'PY_SCOPE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("REV_SCOPE='branch'", "REV_SCOPE='././'"))
+PY_SCOPE
+    local manifest prompt
+    manifest=$(panel_prompt_prepare "$S" 1 verification) || return
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1 sol correctness-boundaries check --evidence "$manifest") || return
+    assert_eq "whole-tree path alias keeps full source citations" \
+      "$(grep -Fc 'Cite the scoped cause in the frozen source' "$prompt")" 0
+  )
+}
