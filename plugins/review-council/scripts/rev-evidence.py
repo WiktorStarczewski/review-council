@@ -4604,6 +4604,11 @@ def component_context_costs(components, patches, packet, raw_limit=PATCH_CHUNK_R
                        for segment in row['segments'])
         for component_id in row['component_ids']:
             cost[component_id] += segments / len(row['component_ids'])
+    for shard in packet['shards']:
+        if shard.get('compact'):
+            ids = {component_id for row in shard['ranges'] for component_id in row['component_ids']}
+            for component_id in ids:
+                cost[component_id] += context_budget.read_tokens(shard['bytes'], 'packet') / len(ids)
     return cost
 
 
@@ -4639,19 +4644,26 @@ def pack_capacity_shares(components, costs, mechanical, capacity):
     return [(row['ids'], row['paths']) for row in bins]
 
 
-def context_capacity_refusal(seat, projected, budget, files, cost=None):
+class ContextCapacityError(ValueError):
+    def __init__(self, message, repack=False):
+        super().__init__(message)
+        self.repack = repack
+
+
+def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=False):
     """Refuse an assignment no seat on the chain can hold, naming what cannot be split further."""
     PREPARE_PROGRESS['refusals'] = [{
         'seat': seat, 'kind': 'context-capacity', 'budget_tokens': budget,
         'projected_tokens': projected, 'files': files}]
     detail = (f'; {", ".join(files)} alone needs ~{cost} tokens and cannot be split'
               if cost is not None else '')
-    raise ValueError(f'full-state seat {seat} needs ~{projected} tokens of context before review, '
-                     f'over {budget}, the least any seat on its replacement chain may fill{detail}')
+    raise ContextCapacityError(
+        f'seat {seat} needs ~{projected} tokens of context before review, over {budget}{detail}', repack)
 
 
 def split_full_state_owner(session, roster, owner, scope, components, patches, categories,
-                           patch_set, measure, instruction_bytes=0):
+                           patch_set, measure, instruction_bytes=0, specialist_costs=None,
+                           force_measure=False):
     """(shares, budget) when the full-state owner's assignment would overflow the least context any
     seat on its replacement chain may fill, else (None, None): the owner's components and mechanical
     files packed into the fewest capacity shares. `measure` plans the owner's source context.
@@ -4662,7 +4674,7 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
     budget = chain_context_floor(session, roster, owner_budget)
     patch_tokens = scope['patch_bytes'] / context_budget.READ_BYTES_PER_TOKEN
     extra_tokens = context_budget.extra_instruction_tokens(instruction_bytes)
-    if (patch_tokens + extra_tokens) * 100 <= budget * SHARE_MEASURE_PERCENT:
+    if not force_measure and (patch_tokens + extra_tokens) * 100 <= budget * SHARE_MEASURE_PERCENT:
         return None, None
     prepare_stage('context-budget')
     packet = measure()['seats'][owner]
@@ -4673,6 +4685,24 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
         instruction_bytes=instruction_bytes)
     if projected <= budget:
         return None, None
+    if specialist_costs is not None:
+        groups = {}
+        for component in components:
+            specialist = component['specialists'][0]
+            groups.setdefault(specialist, []).append(component)
+        if len(groups) > 1:
+            weights = specialist_costs()
+            paths = {seat: [path for component in group for path in component['files']]
+                     for seat, group in groups.items()}
+            mechanical = (path for path in patches if categories[path] != 'semantic')
+            for path in sorted(mechanical, key=lambda name: (-len(patches[name]), name)):
+                seat = min(groups, key=lambda name: (weights[name], name))
+                paths[seat].append(path)
+                weights[seat] += sum(context_budget.read_tokens(chunk, 'patch')
+                                     for chunk in patch_chunk_sizes(len(patches[path]),
+                                                                   PATCH_CHUNK_RAW_LIMIT))
+            return [{'components': [component['id'] for component in group],
+                     'paths': sorted(paths[seat])} for seat, group in groups.items()], budget
     percent = 100 + context_budget.PROJECTION_HEADROOM_PERCENT
     shard_limit = source_context_limit(scope.get('adapter'))
     chunk_raw_limit, _ = patch_chunk_limits(scope.get('adapter'))
@@ -4858,7 +4888,7 @@ def plan_mandatory_source_windows(manifest, packet):
     return list(packet.get('mandatory_source_windows') or [])
 
 
-def merge_repository_windows(ranges, line_limit=READ_LINES):
+def merge_repository_windows(ranges, line_limit=READ_LINES, bridge_gaps=True):
     by_path = {}
     for path, start, end in ranges:
         by_path.setdefault(path, []).append((start, end))
@@ -4877,7 +4907,7 @@ def merge_repository_windows(ranges, line_limit=READ_LINES):
                 start += line_limit
         merged = []
         for start, end in windows:
-            if merged and end - merged[-1][0] + 1 <= line_limit:
+            if bridge_gaps and merged and end - merged[-1][0] + 1 <= line_limit:
                 merged[-1] = (merged[-1][0], end)
             else:
                 merged.append((start, end))
@@ -5365,8 +5395,11 @@ def json_content_bytes(content):
         for match in re.finditer(r'["\\\x00-\x1f]|[^\x00-\x7e]', content))
 
 
-def source_payload(snapshot, base_tree, seat, index, count, values):
-    return {'schema_version': 1, 'snapshot_tree': snapshot, 'base_tree': base_tree,
+def source_payload(snapshot, base_tree, seat, index, count, values, compact=False):
+    if compact:
+        values = [{key: row[key] for key in ('path', 'line_start', 'line_end', 'content')}
+                  for row in values]
+    return {'schema_version': 2 if compact else 1, 'snapshot_tree': snapshot, 'base_tree': base_tree,
             'seat': seat, 'shard_index': index, 'shard_count': count, 'entries': values}
 
 
@@ -5376,8 +5409,61 @@ def source_payload_metrics(snapshot, base_tree, seat, index, count, values, cont
     return len(raw) + content_bytes, predicted_source_visible_bytes(raw) + content_bytes
 
 
+def source_shard_entries(shard, payload):
+    if not shard.get('compact'):
+        return payload['entries']
+    entries = []
+    if len(payload['entries']) != len(shard['ranges']):
+        raise ValueError('compact source packet range count mismatch')
+    for item, row in zip(payload['entries'], shard['ranges']):
+        if (not isinstance(item, dict) or set(item) != {'path', 'line_start', 'line_end', 'content'}
+                or any(item[key] != row[key] for key in ('path', 'line_start', 'line_end'))):
+            raise ValueError('compact source packet range identity mismatch')
+        entries.append(dict(row, content=item['content']))
+    return entries
+
+
+def compact_source_packets(snapshot, base_tree, seat, limit, shards, required, source_choice):
+    """Pack exact snapshot source segments using the existing bounded packet reader."""
+    upper_count = len(shards) + sum(len(row['segments']) for row in required)
+    priority = max([row['priority'] for rows in shards for row in rows] + [-1]) + 1
+
+    def fits(values):
+        raw = encoded(source_payload(snapshot, base_tree, seat, upper_count, upper_count,
+                                     values, compact=True))
+        return predicted_source_visible_bytes(raw) <= limit
+
+    packed, current, retained = [], [], []
+    for row in required:
+        if row['blob_tree'] != snapshot or not row['segments']:
+            retained.append(row)
+            continue
+        _, lines, _ = source_choice(row['path'], snapshot)[1]
+        identity = {key: value for key, value in row.items() if key not in (
+            'segments', 'required_payload_bytes', 'required_payload_predicted_visible_bytes')}
+        entries = []
+        for segment in row['segments']:
+            start, end = segment['line_start'], segment['line_end']
+            entries.append(dict(identity, line_start=start, line_end=end,
+                                content_sha256=segment['content_sha256'],
+                                content=b''.join(lines[start - 1:end]).decode()))
+        if not all(fits([entry]) for entry in entries):
+            retained.append(row)
+            continue
+        for entry in entries:
+            if current and not fits([*current, entry]):
+                packed.append(current)
+                current = []
+            current.append(dict(entry, priority=priority))
+            priority += 1
+    if current:
+        packed.append(current)
+    return packed, retained
+
+
 def plan_source_context(snapshot, base_tree, evidence, components, assigned, owner, prefix,
-                        source_inputs, enabled=True, plan_clusters=None, patch_bodies=None):
+                        source_inputs, enabled=True, plan_clusters=None, patch_bodies=None,
+                        compact=False):
     """Plan canonical ranges and packing from frozen inputs without artifact bodies.
 
     A required range whose snapshot lines all lie in the new side of the seat's own assigned
@@ -5398,6 +5484,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
     result = {'schema_version': 3, 'enabled': enabled, 'snapshot_tree': snapshot,
               'base_tree': base_tree, 'max_shard_bytes': SOURCE_CONTEXT_LIMIT,
               'packet_batch_limit': SOURCE_PACKET_BATCH_LIMIT, 'seats': {}}
+    if compact:
+        result['compact_proofs'] = True
 
     generated_caller_cache = {}
     def unchanged_generated_caller(path):
@@ -5624,7 +5712,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
                 obligations_by_tree.setdefault(proof_tree, []).append((path, start, end))
             for proof_tree, ranges in sorted(obligations_by_tree.items()):
                 for path, start, end in merge_repository_windows(
-                        ranges, read_line_limit(assignment['adapter'])):
+                        ranges, read_line_limit(assignment['adapter']), bridge_gaps=not compact):
                     kind, source = source_choice(path, proof_tree)
                     if kind != 'source' or source is None or source[2] != proof_tree:
                         raise ValueError('required code proof cannot be represented: ' + path)
@@ -5706,7 +5794,10 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         limit = 3 if seat in integration or plan_clusters is not None else 1
         shards = []; current = []; current_visible_bytes = 0
 
-        def payload_metrics(index, values, count=limit):
+        count_bound = (limit + sum(row['line_end'] - row['line_start'] + 1 for row in context_entries)
+                       if compact else limit)
+
+        def payload_metrics(index, values, count=count_bound):
             extra = sum(content_costs[(row['path'], row['blob_tree'], row['line_start'],
                                        row['line_end'])] for row in values if row)
             return source_payload_metrics(snapshot, base_tree, seat, index, count,
@@ -5734,6 +5825,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
                     current = [row]
                     current_visible_bytes = single_payload_visible_bytes
                     continue
+            if compact:
+                single_payload_bytes, single_payload_visible_bytes = payload_metrics(1, [row], 1)
             individually_oversized = single_payload_visible_bytes > shard_limit
             for reason in row['reasons']:
                 omitted[reason.split(':', 1)[0]] += 1
@@ -5816,15 +5909,6 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             else:
                 retained.append(row)
         omitted_source_ranges = retained
-        shard_rows = []
-        count = len(shards)
-        for index, values in enumerate(shards, 1):
-            name = f'{prefix}-{seat}-source-context-{index}.json'
-            payload_bytes, visible_bytes = payload_metrics(index, values, count)
-            ranges = [{key: value for key, value in row.items() if key != 'content'} for row in values]
-            shard_rows.append({'artifact': name, 'bytes': payload_bytes,
-                               'predicted_visible_bytes': visible_bytes,
-                               'entries': len(values), 'ranges': ranges})
         required_ranges = sorted(
             required_ranges,
             key=lambda row: (row['path'], row['blob_tree'], row['line_start'],
@@ -5840,6 +5924,27 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             if proof is not None:
                 required['patch_proof'] = proof
                 required['segments'] = []
+        navigation_count = len(shards)
+        if compact:
+            extra, required_ranges = compact_source_packets(
+                snapshot, base_tree, seat, shard_limit, shards, required_ranges, source_choice)
+            shards.extend(extra)
+        shard_rows = []
+        count = len(shards)
+        for index, values in enumerate(shards, 1):
+            name = f'{prefix}-{seat}-source-context-{index}.json'
+            ranges = [{key: value for key, value in row.items() if key != 'content'} for row in values]
+            is_compact = index > navigation_count
+            if is_compact:
+                raw = encoded(source_payload(snapshot, base_tree, seat, index, count, values, compact=True))
+                payload_bytes, visible_bytes = len(raw), predicted_source_visible_bytes(raw)
+            else:
+                payload_bytes, visible_bytes = payload_metrics(index, values, count)
+            shard = {'artifact': name, 'bytes': payload_bytes, 'predicted_visible_bytes': visible_bytes,
+                     'entries': len(values), 'ranges': ranges}
+            if is_compact:
+                shard['compact'] = True
+            shard_rows.append(shard)
         for range_index, required in enumerate(required_ranges, 1):
             for segment in required['segments']:
                 name = (f'{prefix}-{seat}-source-segment-{range_index:03d}-'
@@ -5864,13 +5969,13 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
 
 
 def source_context(repo, snapshot, base_tree, evidence, components, assigned, owner, prefix,
-                   enabled=True, plan_clusters=None, patch_bodies=None):
+                   enabled=True, plan_clusters=None, patch_bodies=None, compact=False):
     if enabled:
         evidence = source_context_evidence(repo, snapshot, evidence)
     inputs = (source_context_inputs(repo, snapshot, base_tree, evidence, components, plan_clusters)
               if enabled else ({}, {}, {}, {}))
     context = plan_source_context(snapshot, base_tree, evidence, components, assigned, owner,
-                                  prefix, inputs, enabled, plan_clusters, patch_bodies)
+                                  prefix, inputs, enabled, plan_clusters, patch_bodies, compact)
     blobs = inputs[2]
     lines = dict(inputs[3])
 
@@ -5884,7 +5989,8 @@ def source_context(repo, snapshot, base_tree, evidence, components, assigned, ow
     for seat, packet in context['seats'].items():
         for index, shard in enumerate(packet['shards'], 1):
             values = [dict(row, content=content(row).decode()) for row in shard['ranges']]
-            raw = encoded(source_payload(snapshot, base_tree, seat, index, len(packet['shards']), values))
+            raw = encoded(source_payload(snapshot, base_tree, seat, index, len(packet['shards']),
+                                         values, compact=shard.get('compact', False)))
             if (len(raw), predicted_source_visible_bytes(raw)) != (
                     shard['bytes'], shard['predicted_visible_bytes']):
                 raise ValueError('source packet packing mismatch')
@@ -6124,7 +6230,7 @@ def validate_source_context_bytes(repo, session, manifest, entries_by_tree=None,
         segment_visible_limit, segment_single_line_limit = source_segment_limits(seat_adapter)
         for shard in packet['shards']:
             payload = read_json(session / shard['artifact'])
-            for row in payload['entries']:
+            for row in source_shard_entries(shard, payload):
                 if expected_bytes(row) != row['content'].encode():
                     raise ValueError('source context content does not match snapshot: ' + row['path'])
         for row in packet['omitted_source_ranges']:
@@ -6246,7 +6352,7 @@ def validate_source_context_snapshot(repo, session, manifest, canonical_changes=
                 manifest['components'], ordered_assignments,
                 source_packet_owner(manifest, mirror),
                 'r' + manifest['label'], inputs, True, clusters,
-                assigned_patch_bodies(session, manifest))
+                assigned_patch_bodies(session, manifest), compact=context.get('compact_proofs', False))
         else:
             canonical = cached['canonical']
         identity_keys = ('path', 'blob_tree', 'blob_oid', 'blob_mode', 'line_start',
@@ -6556,10 +6662,13 @@ def validate_source_context(session, manifest, evidence):
     context = manifest.get('source_context')
     if expand_source_context(evidence.get('source_context')) != context or not isinstance(context, dict):
         raise ValueError('evidence/manifest mismatch: source_context')
-    if set(context) != {'schema_version', 'enabled', 'snapshot_tree', 'base_tree',
+    if set(context) - {'compact_proofs'} != {'schema_version', 'enabled', 'snapshot_tree', 'base_tree',
                         'max_shard_bytes', 'packet_batch_limit', 'seats'}:
         raise ValueError('invalid source context structure')
+    compact_proofs = context.get('compact_proofs', False)
     if (context['schema_version'] != 3 or type(context['enabled']) is not bool
+            or ('compact_proofs' in context and (compact_proofs is not True
+                or not context['enabled'] or manifest['phase'] == 'plan'))
             or context['snapshot_tree'] != manifest['snapshot_tree']
             or context['base_tree'] != manifest['base_tree']
             or context['max_shard_bytes'] != SOURCE_CONTEXT_LIMIT
@@ -6633,13 +6742,24 @@ def validate_source_context(session, manifest, evidence):
                 shards or packet['omitted_source_ranges'] or any(omitted.values())):
             raise ValueError('disabled source context contains packet data: ' + seat)
         limit = 3 if packet['role'] == 'integration' or manifest['phase'] == 'plan' else 1
-        if not isinstance(shards, list) or len(shards) > limit:
+        if not isinstance(shards, list):
             raise ValueError('source context shard count exceeded: ' + seat)
         priorities = []
+        navigation_count = 0
+        seen_compact = False
         for index, shard in enumerate(shards, 1):
-            if not isinstance(shard, dict) or set(shard) != {
+            if not isinstance(shard, dict) or set(shard) - {'compact'} != {
                     'artifact', 'sha256', 'bytes', 'predicted_visible_bytes', 'entries', 'ranges'}:
                 raise ValueError('invalid source context shard metadata: ' + seat)
+            compact = shard.get('compact', False)
+            if 'compact' in shard and (compact is not True or not compact_proofs):
+                raise ValueError('invalid compact source packet marker: ' + seat)
+            if compact:
+                seen_compact = True
+            else:
+                navigation_count += 1
+                if seen_compact or navigation_count > limit:
+                    raise ValueError('source context shard count or order invalid: ' + seat)
             name = f"r{manifest['label']}-{seat}-source-context-{index}.json"
             if (shard['artifact'] != name or not re.fullmatch(r'[0-9a-f]{64}', str(shard['sha256']))
                     or type(shard['bytes']) is not int or shard['bytes'] > shard_limit
@@ -6656,13 +6776,14 @@ def validate_source_context(session, manifest, evidence):
             if (not isinstance(payload, dict)
                     or set(payload) != {'schema_version', 'snapshot_tree', 'base_tree', 'seat',
                                         'shard_index', 'shard_count', 'entries'}
-                    or payload['schema_version'] != 1 or payload['snapshot_tree'] != manifest['snapshot_tree']
+                    or payload['schema_version'] != (2 if compact else 1)
+                    or payload['snapshot_tree'] != manifest['snapshot_tree']
                     or payload['base_tree'] != manifest['base_tree'] or payload['seat'] != seat
                     or payload['shard_index'] != index or payload['shard_count'] != len(shards)
                     or not isinstance(payload['entries'], list) or len(payload['entries']) != shard['entries']):
                 raise ValueError('invalid source context shard payload: ' + name)
             ranges = []
-            for entry in payload['entries']:
+            for entry in source_shard_entries(shard, payload):
                 keys = {'path', 'line_start', 'line_end', 'reasons', 'component_ids', 'hunk_binding_sha256',
                         'blob_oid', 'blob_mode', 'blob_tree', 'content_sha256', 'priority', 'content'}
                 if not isinstance(entry, dict) or set(entry) != keys:
@@ -6676,6 +6797,7 @@ def validate_source_context(session, manifest, evidence):
                         or len(split_lf_lines(entry['content'].encode())) != entry['line_end'] - entry['line_start'] + 1
                         or entry['blob_mode'] not in ('100644', '100755')
                         or entry['blob_tree'] not in (context['snapshot_tree'], context['base_tree'])
+                        or (compact and entry['blob_tree'] != context['snapshot_tree'])
                         or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', str(entry['blob_oid']))):
                     raise ValueError('invalid source context range: ' + name)
                 reasons = entry['reasons']; component_ids = entry['component_ids']
@@ -8364,12 +8486,27 @@ def prepare(args):
         with prepare_deadline(timeout):
             with session_input_lock(session):
                 validate_standard_inputs(session, require_all=True)
-                return _prepare_locked(args, session)
+                try:
+                    return _prepare_locked(args, session)
+                except ContextCapacityError:
+                    if (args.phase not in ('discovery', 'risk', 'verification')
+                            or os.environ.get('REV_SOURCE_CONTEXT') != '1'):
+                        raise
+                    PREPARE_PROGRESS['refusals'] = None
+                    prepare_stage('compact source proof retry')
+                    try:
+                        return _prepare_locked(args, session, compact=True)
+                    except ContextCapacityError as error:
+                        if not error.repack:
+                            raise
+                        PREPARE_PROGRESS['refusals'] = None
+                        prepare_stage('compact source proof repartition')
+                        return _prepare_locked(args, session, compact=True, group_shares=False)
     finally:
         PREPARE_PROGRESS['active'] = False
 
 
-def _prepare_locked(args, session):
+def _prepare_locked(args, session, compact=False, group_shares=True):
     progress = prepare_pr_progress(args, session)
     validate_pinned_pr_checkout(scope(session), progress)
     repo = Repository(session)
@@ -8415,6 +8552,8 @@ def _prepare_locked(args, session):
         if not is_replacement_label(root_manifest['label'], args.label):
             raise ValueError('replacement label must be in the root assignment namespace')
     chunk_mode, source_context_enabled = evidence_modes(os.environ, parent_manifest)
+    if parent_manifest is not None:
+        compact = parent_manifest['source_context'].get('compact_proofs', False)
     source_head = args.head
     pinned_pr_number = repo.scope.get('REV_PR_NUMBER')
     pinned_pr_head = progress['head'] if progress else repo.scope.get('REV_PR_HEAD')
@@ -8809,6 +8948,17 @@ def _prepare_locked(args, session):
                         'common_artifacts': [prefix + '-evidence.md']}
     shares = None
     share_budget = None
+
+    def specialist_context_costs():
+        specialists = {seat: scope for seat, scope in scopes.items() if seat != owner}
+        context, _ = source_context(repo, snapshot, base_tree, data, components, specialists,
+                                    None, prefix, True, patch_bodies=patch_bodies, compact=True)
+        limits = {seat: context_budget.seat_budget_tokens(scope['adapter'], scope.get('model'))
+                  for seat, scope in specialists.items()}
+        measured = compile_task_capacity(specialists, patch_sets, context, context_budgets=limits,
+                                         instruction_bytes=len(instruction_packet))
+        return {seat: row['projected_context_tokens'] for seat, row in measured['seats'].items()}
+
     if (args.phase in ('discovery', 'risk', 'verification') and parent_manifest is None
             and not fallback and not use_delta and scopes[owner]['full_state'] and len(chosen) > 1):
         patch_map = dict(patches)
@@ -8817,8 +8967,10 @@ def _prepare_locked(args, session):
             patch_sets[scopes[owner]['patch_set']],
             lambda: source_context(
                 repo, snapshot, base_tree, data, components, {owner: scopes[owner]}, owner,
-                prefix, source_context_enabled, None, patch_bodies)[0],
-            instruction_bytes=len(instruction_packet))
+                prefix, source_context_enabled, None, patch_bodies, compact)[0],
+            instruction_bytes=len(instruction_packet),
+            specialist_costs=specialist_context_costs if compact and group_shares else None,
+            force_measure=compact)
         if shares:
             scopes, share_bodies, share_artifacts = apply_capacity_shares(
                 session, prefix, owner, scopes, patch_map, shares)
@@ -8832,7 +8984,7 @@ def _prepare_locked(args, session):
     data['source_context'], source_artifacts = source_context(
         repo, snapshot, base_tree, data, components, scopes,
         source_packet_owner({'mechanical_owner': owner}, mirror), prefix, source_context_enabled,
-        plan_clusters, patch_bodies)
+        plan_clusters, patch_bodies, compact)
     patch_chunks_effective_mode = chunk_mode
     prepare_stage('capacity')
     context_budgets = {seat: context_budget.seat_budget_tokens(
@@ -8864,8 +9016,16 @@ def _prepare_locked(args, session):
         raise ValueError(capacity_failures[0])
     for seat, assignment in scopes.items():
         projected = task_capacity['seats'][seat].get('projected_context_tokens')
-        if shares and assignment.get('share_of') is not None and projected > share_budget:
-            context_capacity_refusal(seat, projected, share_budget, assignment['share_paths'])
+        if shares and assignment.get('share_of') is not None:
+            budget = share_budget
+        elif source_context_enabled and (compact or args.phase in ('discovery', 'risk', 'verification')):
+            budget = context_budgets[seat]
+        else:
+            budget = None
+        if budget is not None and projected > budget:
+            paths = assignment.get('share_paths') or sorted(seat_assigned_files(assignment, components))
+            context_capacity_refusal(seat, projected, budget, paths,
+                                     repack=bool(compact and group_shares and assignment.get('share_of')))
     if args.phase == 'plan':
         clusters_by_id = {cluster['id']: cluster for cluster in plan_clusters}
         for seat, assignment in scopes.items():
