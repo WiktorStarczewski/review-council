@@ -5577,6 +5577,7 @@ cases = (
     full_seat_requires_proven_reads, unenforced_agent_seat_binds_only_its_prompt,
     unenforced_audit_is_opt_in, unenforced_audit_cache_is_keyed_on_every_input,
     nested_walks_reuse_cached_audits, replacement_runs_on_another_seat,
+    explicit_same_model_retry_preserves_the_failed_assignment, same_model_retry_rejects_changed_effort,
     replacement_reproduces_a_specialist_assignment,
     replacement_reproduces_a_full_owner_over_a_delta,
     replacement_accepts_only_durable_provider_exit_3,
