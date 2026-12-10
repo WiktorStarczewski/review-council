@@ -1,0 +1,35 @@
+name: Council patch replay regression
+on:
+  push:
+    branches: [ci/council-stable-patch-red-v3-20261210]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 360b804d4a8fa519216b815b7fa057f7b626897d
+          persist-credentials: false
+      - name: Confirm the unchanged receipt fails after Git abbreviation changes
+        env:
+          REVIEW_COUNCIL_HOST: codex
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 360b804d4a8fa519216b815b7fa057f7b626897d
+          for suite in evidence_contract evidence_hardening_replacement; do
+            set +e
+            bash plugins/review-council/tests/run-tests.sh "$suite" 2>&1 | tee -a "$RUNNER_TEMP/stable-patch-red.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            test "$status" = 1
+          done
+          grep -F 'both index headers of a type change must replay' "$RUNNER_TEMP/stable-patch-red.log"
+          grep -F 'FAIL replacement_reproduces_a_full_owner_over_a_delta' "$RUNNER_TEMP/stable-patch-red.log" | grep -F 're-preparing a legacy delta repair must preserve the child'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-patch-red
+          path: ${{ runner.temp }}/stable-patch-red.log
