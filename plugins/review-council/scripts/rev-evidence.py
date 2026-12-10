@@ -103,6 +103,26 @@ def is_replacement_label(parent_label, child_label):
             and SAFE_NAME.fullmatch(child_label) is not None)
 
 
+def same_model_failure_binding(session, label, seat, executor, expected=None):
+    attempts = attempt_module()
+    stem = f'r{label}-{seat}'
+    prompt = session / (stem + '.prompt.md')
+    exit_path, result = session / (stem + '.exit'), session / (stem + '.json')
+    live = (exit_path, result, prompt)
+    if expected is not None and set(expected) == {path.name for path in live}:
+        if attempts.completed_launch(session, label, seat, prompt) and attempts.incomplete_proof(result):
+            return {path.name: digest(attempts.private_bytes(path)) for path in live}
+        retirement = attempts.incomplete_proof_retirement(session, label, seat)
+        if retirement is not None:
+            prompt_sha = digest(attempts.private_bytes(prompt))
+            result_sha = digest(attempts.private_bytes(result))
+            if retirement['prompt_sha256'] == prompt_sha and retirement['result_sha256'] == result_sha:
+                return {exit_path.name: digest(b'0\n'), result.name: result_sha, prompt.name: prompt_sha}
+        return {}
+    paths = attempts.terminal_failure_artifacts(session, label, seat, prompt, executor)
+    return {path.relative_to(session).as_posix(): digest(attempts.private_bytes(path)) for path in paths}
+
+
 def phase_bundles(phase):
     return PLAN_BUNDLES if phase == 'plan' else BUNDLES
 
@@ -434,7 +454,7 @@ def session_chain(session):
     return WORKHORSE_CHAIN
 
 
-def validate_replacement_edge(parent_row, child_row, parent_is_repair=False, chain=None):
+def validate_replacement_edge(parent_row, child_row, parent_is_repair=False, chain=None, same_model_retry=False):
     active_chain = WORKHORSE_CHAIN if chain is None else tuple(chain)
     order = ('cursor-grok',) + active_chain if 'cursor-grok' not in active_chain else active_chain
     parent_family = roster_family(parent_row) if parent_row else None
@@ -443,6 +463,13 @@ def validate_replacement_edge(parent_row, child_row, parent_is_repair=False, cha
         if parent_is_repair:
             raise ValueError('nested replacement executor must remain on the default model chain')
         raise ValueError('replacement executor must be on the default model chain')
+    if same_model_retry:
+        if parent_is_repair:
+            raise ValueError('same-model retry requires an original failed assignment')
+        if (parent_family != child_family or any(
+                parent_row.get(key) != child_row.get(key) for key in ('adapter', 'model', 'effort'))):
+            raise ValueError('same-model retry must preserve the adapter, model, and effort')
+        return
     if parent_family is None:
         if parent_is_repair:
             raise ValueError('nested replacement parent is not on the default model chain')
@@ -7536,8 +7563,10 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
                 'assignment_sha256', 'bundle', 'adapter', 'model', 'effort',
                 'patch_chunks_mode', 'source_context_enabled'}
         if (manifest['phase'] != 'repair' or not isinstance(binding, dict)
-                or set(binding) - {'mirrors_parent'} != keys
+                or set(binding) - {'mirrors_parent', 'same_model_retry', 'terminal_failure'} != keys
                 or binding.get('mirrors_parent', True) is not True
+                or binding.get('same_model_retry', True) is not True
+                or ('same_model_retry' in binding) != ('terminal_failure' in binding)
                 or not isinstance(binding.get('manifest'), str)
                 or Path(binding['manifest']).name != binding['manifest']
                 or not SAFE_NAME.fullmatch(str(binding.get('seat', '')))):
@@ -7566,17 +7595,26 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
         }
         if 'mirrors_parent' in binding:
             expected_binding['mirrors_parent'] = True
+        same_model_retry = 'same_model_retry' in binding
+        if same_model_retry:
+            expected_binding['same_model_retry'] = True
+            terminal = binding['terminal_failure']
+            if (not isinstance(terminal, dict) or not terminal
+                    or any(not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)
+                           for value in terminal.values())):
+                raise ValueError('invalid same-model retry terminal failure evidence')
+            expected_binding['terminal_failure'] = terminal
         executor, child_assignment = next(iter(assigned.items()))
         child_executor = replacement_executor_row(manifest)
         root = replacement_root_manifest(session, parent, fresh=fresh, seen=seen, offline=offline)
         if root['phase'] == 'plan' or not is_replacement_label(root['label'], manifest['label']):
             raise ValueError('replacement label must be in the root assignment namespace')
-        if parent['phase'] == 'repair' and child_executor is None:
+        if (parent['phase'] == 'repair' or same_model_retry) and child_executor is None:
             raise ValueError('nested replacement requires immutable executor metadata')
         if child_executor is not None:
             validate_replacement_edge(
                 roster_seat, child_executor, parent_is_repair=parent['phase'] == 'repair',
-                chain=session_chain(session))
+                chain=session_chain(session), same_model_retry=same_model_retry)
         if (binding != expected_binding or len(assigned) != 1 or executor == seat
                 or unenforced_adapter(child_assignment['adapter'])
                 or not replacement_assignment_matches(binding, parent_assignment, child_assignment)
@@ -7589,6 +7627,9 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
                 or manifest['patch_chunks_mode'] != parent['patch_chunks_mode']
                 or manifest['source_context']['enabled'] is not parent['source_context']['enabled']):
             raise ValueError('repair child does not match its parent assignment')
+        if (fresh and same_model_retry and same_model_failure_binding(
+                session, parent['label'], seat, executor, terminal) != terminal):
+            raise ValueError('same-model retry terminal failure evidence changed')
     elif manifest['phase'] != 'repair' and 'parent_assignment' in manifest:
         raise ValueError('parent assignment belongs only to repair evidence')
     phase = manifest['phase']; owner = manifest['mechanical_owner']; fallback = manifest['fallback_reason']
@@ -8534,6 +8575,9 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
     replacement_executor = None
     mirror = None
     parent_value = getattr(args, 'parent_assignment', None)
+    same_model_retry = getattr(args, 'same_model_retry', False)
+    if same_model_retry and not parent_value:
+        raise ValueError('same-model retry requires a parent assignment')
     if parent_value is not None:
         parent_label, separator, parent_seat = parent_value.partition(':')
         if (not parent_value or args.phase != 'repair' or not separator
@@ -8648,22 +8692,37 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             # An Agent result cannot be bound against copying, so it cannot stand in for another seat.
             raise ValueError('replacement executor must be an enforced seat')
         parent_executor = executor_row_for_manifest(session, parent_manifest, parent_seat)
-        if not attempt_module().terminal_failure(session, parent_label, parent_seat,
-                                                 session / f'r{parent_label}-{parent_seat}.prompt.md',
-                                                 replacement_seat=executor):
+        existing = session / f'r{args.label}-evidence.manifest.json'
+        prior = (json.loads(attempt_module().private_bytes(existing, MANIFEST_MAX_BYTES))
+                 if existing.exists() else None)
+        prior_binding = (prior.get('parent_assignment') or {}) if prior is not None else {}
+        terminal = (same_model_failure_binding(session, parent_label, parent_seat, executor,
+                                               prior_binding.get('terminal_failure'))
+                    if same_model_retry else attempt_module().terminal_failure(
+                        session, parent_label, parent_seat,
+                        session / f'r{parent_label}-{parent_seat}.prompt.md', replacement_seat=executor))
+        if not terminal:
             raise ValueError('parent assignment has no recorded terminal failure')
         replacement_executor = replacement_executor_metadata(executor_row)
         validate_replacement_edge(
             parent_executor, replacement_executor,
             parent_is_repair=parent_manifest['phase'] == 'repair',
-            chain=session_chain(session))
-        existing = session / f'r{args.label}-evidence.manifest.json'
-        if existing.exists():
-            prior = read_json(existing)
-            prior_binding = prior.get('parent_assignment') or {}
+            chain=session_chain(session), same_model_retry=same_model_retry)
+        if same_model_retry:
+            suffix = '-evidence.manifest.json'
+            for path in session.glob(f'r{parent_label}x*-evidence.manifest.json'):
+                if path == existing or not is_replacement_label(parent_label, path.name[1:-len(suffix)]):
+                    continue
+                other = json.loads(attempt_module().private_bytes(path, MANIFEST_MAX_BYTES)).get('parent_assignment') or {}
+                if (other.get('same_model_retry') is True
+                        and other.get('manifest_sha256') == parent_manifest_hash
+                        and other.get('seat') == parent_seat):
+                    raise ValueError('same-model retry already prepared for this assignment')
+        if prior is not None:
             if (prior_binding.get('manifest') != f'r{parent_label}-evidence.manifest.json'
                     or prior_binding.get('manifest_sha256') != parent_manifest_hash
                     or prior_binding.get('seat') != parent_seat
+                    or prior_binding.get('same_model_retry', False) != same_model_retry
                     or prior.get('replacement_executor') != replacement_executor
                     or list(prior.get('assignments') or {}) != [executor]):
                 raise ValueError('replacement label is already bound to another parent assignment')
@@ -8685,6 +8744,9 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             'source_context_enabled': source_context_enabled,
             'mirrors_parent': True,
         }
+        if same_model_retry:
+            parent_assignment['same_model_retry'] = True
+            parent_assignment['terminal_failure'] = terminal
         if parent['scope'] in MIRRORED_SCOPES:
             mirror = {'manifest': parent_manifest, 'seat': parent_seat, 'assignment': parent,
                       'evidence_path': session / f'r{parent_label}-evidence.json'}
@@ -9104,7 +9166,12 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
         raise ValueError('cannot replace an already receipted manifest')
     frozen = progress is not None
     if manifest_path.exists():
-        old = json.loads(attempt_module().private_bytes(manifest_path))
+        old_raw = attempt_module().private_bytes(manifest_path)
+        old = json.loads(old_raw)
+        if (old.get('parent_assignment') or {}).get('same_model_retry') is True:
+            if old_raw != manifest_raw:
+                raise ValueError('cannot overwrite an immutable same-model retry generation')
+            frozen = True
         frozen = frozen or 'pr_progress' in old
     for path in session.glob('r*-pr-progress.json'):
         prior = json.loads(attempt_module().private_bytes(path)).get('prior', '')
@@ -9115,7 +9182,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
         observed = pr_progress_observation(session, progress['prior'], progress['live_head'])
         if any(progress[key] != value for key, value in observed.items()):
             raise ValueError('PR progression changed during preparation')
-    writer = publish_pr_generation if frozen else publish
+    writer = publish_pr_generation if frozen or same_model_retry else publish
     prepare_stage('publish')
     for name, raw in artifacts.items():
         if numeric is not None and name == numeric['panel']:
@@ -9521,24 +9588,24 @@ def replacement_chain_to_root(session, root_manifest, root_hash, root_seat, fina
         parent, parent_hash = validated_manifest(
             parent_path, fresh=fresh, seen=seen, replay_plan_searches=False)
         parent_seat = binding['seat']
-        if parent['label'] == root_manifest['label']:
+        is_root = parent['label'] == root_manifest['label']
+        if is_root:
             if parent_hash != root_hash or parent_seat != root_seat:
                 raise ValueError('replacement child is bound to another parent assignment')
-            if not attempt_module().terminal_failure(
-                    session, parent['label'], parent_seat,
-                    session / f"r{parent['label']}-{parent_seat}.prompt.md",
-                    replacement_seat=next(iter(current['assignments']))):
-                raise ValueError('replacement parent assignment has no recorded terminal failure')
-            chain.append((current_path, current, current_hash))
-            return final_manifest, final_hash, next(iter(final_manifest['assignments'])), chain
-        if parent['phase'] != 'repair':
+        elif parent['phase'] != 'repair':
             raise ValueError('replacement chain does not lead to the selected root panel')
-        if not attempt_module().terminal_failure(
+        executor = next(iter(current['assignments']))
+        if binding.get('same_model_retry'):
+            terminal = binding['terminal_failure']
+            if same_model_failure_binding(session, parent['label'], parent_seat, executor, terminal) != terminal:
+                raise ValueError('same-model retry terminal failure evidence changed')
+        elif not attempt_module().terminal_failure(
                 session, parent['label'], parent_seat,
-                session / f"r{parent['label']}-{parent_seat}.prompt.md",
-                replacement_seat=next(iter(current['assignments']))):
+                session / f"r{parent['label']}-{parent_seat}.prompt.md", replacement_seat=executor):
             raise ValueError('replacement parent assignment has no recorded terminal failure')
         chain.append((current_path, current, current_hash))
+        if is_root:
+            return final_manifest, final_hash, next(iter(final_manifest['assignments'])), chain
         current_path, current, current_hash = parent_path, parent, parent_hash
 
 
@@ -9960,6 +10027,8 @@ def main():
     prep.add_argument('--full-seat')
     prep.add_argument('--plan'); prep.add_argument('--plan-sha256')
     prep.add_argument('--parent-assignment')
+    prep.add_argument('--same-model-retry', action='store_true',
+                      help='Prepare one explicitly authorized exact-model retry of a failed original assignment.')
     for name in ('from', 'head', 'live-head', 'tree', 'reason'):
         prep.add_argument('--pr-progress-' + name)
     prep.add_argument('--pr-progress-path', action='append', default=[])

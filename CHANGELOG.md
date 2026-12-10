@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.12
+
+- Allow one explicitly requested retry of an original failed review assignment using the same model and effort on a new, bound label.
+
 ## 0.10.11
 
 - Direct scoped code reviewers to cite the frozen cause and record defects found only in live sibling files in their summary.

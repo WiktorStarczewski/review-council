@@ -3621,6 +3621,120 @@ def fail_parent_launch(session, call, label, seat):
     (session / f'r{label}-{seat}.exit').write_text('2\n')
     (session / f'r{label}-{seat}.audit-invalid.json').write_text('{"summary":"kept","findings":[]}\n')
 
+def explicit_same_model_retry_preserves_the_failed_assignment():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        roster = {'seats': [
+            {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol',
+             'effort': 'high' if seat == 'opus' else 'xhigh'} for seat in seats]}
+        (session / 'roster.json').write_text(json.dumps(roster))
+        parent = prepare()
+        manifest_path = session / 'r1-evidence.manifest.json'
+        prompt = session / 'r1-sol.prompt.md'
+        prompt.write_text(call('render', manifest_path, 'sol'))
+        (session / 'r1-sol.exit').write_text('2\n')
+        (session / 'r1-sol.audit-invalid.json').write_text('{"summary":"failed proof","findings":[]}\n')
+
+        args = ('--assignment', 'terra=simplicity', '--parent-assignment', '1:sol')
+        call('prepare', session, '1x', '--phase', 'repair', *args, good=False,
+             error='replacement executor must advance the default model chain')
+        child = prepare('1x', 'repair', *args, '--same-model-retry')
+        assert child['parent_assignment']['same_model_retry'] is True
+        assert child['parent_assignment']['seat'] == 'sol'
+        assert child['snapshot_tree'] == parent['snapshot_tree']
+        assert child['assignments']['terra']['bundle'] == parent['assignments']['sol']['bundle']
+        assert child['replacement_executor']['model'] == 'gpt-6.2-sol'
+        assert child['replacement_executor']['effort'] == 'xhigh'
+        call('verify', session / 'r1x-evidence.manifest.json')
+        assert prepare('1x', 'repair', *args, '--same-model-retry') == child
+        call('prepare', session, '1x2', '--phase', 'repair', *args, '--same-model-retry', good=False,
+             error='same-model retry already prepared for this assignment')
+        call('prepare', session, '1x', '--phase', 'repair', '--assignment', 'terra=simplicity',
+             good=False, error='cannot overwrite an immutable same-model retry generation')
+
+        for label, seat in [('1', row) for row in seats if row != 'sol'] + [('1x', 'terra')]:
+            prefix = session / f'r{label}-{seat}'
+            prefix.with_suffix('.prompt.md').write_text(
+                call('render', session / f'r{label}-evidence.manifest.json', seat))
+            prefix.with_suffix('.json').write_text('{"summary":"verified","findings":[]}\n')
+            prefix.with_suffix('.exit').write_text('0\n')
+            write_agent_audit(session, label, seat)
+        verified = json.loads(call('verify-panel', session, '1', '--replacement', 'sol=1x'))
+        assert verified['replacements'] == {'sol': '1x'}
+        failure = session / 'r1-sol.audit-invalid.json'
+        original_failure = failure.read_bytes()
+        failure.write_text('{"summary":"different failed proof","findings":[]}\n')
+        call('verify', session / 'r1x-evidence.manifest.json', good=False,
+             error='same-model retry terminal failure evidence changed')
+        call('verify-panel', session, '1', '--replacement', 'sol=1x', good=False,
+             error='same-model retry terminal failure evidence changed')
+        failure.write_bytes(original_failure)
+        call('receipt', session, '1', '--replacement', 'sol=1x')
+
+
+def same_model_retry_preserves_an_incomplete_proof_during_retirement():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        roster = {'seats': [
+            {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh'}
+            for seat in seats]}
+        (session / 'roster.json').write_text(json.dumps(roster))
+        prepare()
+        prompt = session / 'r1-sol.prompt.md'
+        prompt.write_text(call('render', session / 'r1-evidence.manifest.json', 'sol'))
+        (session / 'r1-sol.exit').write_text('0\n')
+        result = {'summary': 'INCOMPLETE PROOF: source budget', 'findings': []}
+        raw = json.dumps(result).encode()
+        (session / 'r1-sol.json').write_bytes(raw)
+        args = ('--assignment', 'terra=simplicity', '--parent-assignment', '1:sol', '--same-model-retry')
+        child = prepare('1x', 'repair', *args)
+        (session / 'r1-sol.incomplete-proof').write_text(json.dumps({
+            'schema_version': 1, 'panel': '1', 'seat': 'sol', 'exit': 0, 'summary': result['summary'],
+            'prompt_sha256': hashlib.sha256(prompt.read_bytes()).hexdigest(),
+            'result_sha256': hashlib.sha256(raw).hexdigest()
+        }))
+        assert prepare('1x', 'repair', *args) == child
+        call('verify', session / 'r1x-evidence.manifest.json')
+        refusal = reserve_launch(session, '1', 'sol', prompt)
+        assert refusal.returncode == 2 and 'INCOMPLETE PROOF' in refusal.stderr
+        (session / 'r1-sol.exit').write_text('2\n')
+        assert prepare('1x', 'repair', *args) == child
+        call('verify', session / 'r1x-evidence.manifest.json')
+        (session / 'r1-sol.exit').unlink()
+        assert prepare('1x', 'repair', *args) == child
+        call('verify', session / 'r1x-evidence.manifest.json')
+        changed_result = {'summary': 'INCOMPLETE PROOF: different failure', 'findings': []}
+        (session / 'r1-sol.json').write_text(json.dumps(changed_result))
+        call('verify', session / 'r1x-evidence.manifest.json', good=False,
+             error='same-model retry terminal failure evidence changed')
+
+        prepare('2')
+        retired_prompt = session / 'r2-sol.prompt.md'
+        retired_prompt.write_text(call('render', session / 'r2-evidence.manifest.json', 'sol'))
+        (session / 'r2-sol.exit').write_text('0\n')
+        (session / 'r2-sol.json').write_bytes(raw)
+        refusal = reserve_launch(session, '2', 'sol', retired_prompt)
+        assert refusal.returncode == 2 and 'INCOMPLETE PROOF' in refusal.stderr
+        archived = prepare('2x', 'repair', '--assignment', 'terra=simplicity',
+                           '--parent-assignment', '2:sol', '--same-model-retry')
+        assert set(archived['parent_assignment']['terminal_failure']) == {'r2-sol.incomplete-proof'}
+        (session / 'r2-sol.exit').write_text('2\n')
+        call('verify', session / 'r2x-evidence.manifest.json')
+
+
+def same_model_retry_rejects_changed_effort():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        roster = {'seats': [
+            {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol',
+             'effort': 'high' if seat == 'terra' else 'xhigh'} for seat in seats]}
+        (session / 'roster.json').write_text(json.dumps(roster))
+        prepare()
+        (session / 'r1-sol.prompt.md').write_text(call('render', session / 'r1-evidence.manifest.json', 'sol'))
+        (session / 'r1-sol.exit').write_text('2\n')
+        (session / 'r1-sol.audit-invalid.json').write_text('{"summary":"failed proof","findings":[]}\n')
+        call('prepare', session, '1x', '--phase', 'repair', '--assignment', 'terra=simplicity',
+             '--parent-assignment', '1:sol', '--same-model-retry', good=False,
+             error='same-model retry must preserve the adapter, model, and effort')
+
+
 def replacement_reproduces_a_specialist_assignment():
     no_context = {'REV_SOURCE_CONTEXT': '0'}
     with fixture(adapter='claude') as (root, session, git, write, call, prepare, finish):
@@ -5533,6 +5647,8 @@ cases = (
     full_seat_requires_proven_reads, unenforced_agent_seat_binds_only_its_prompt,
     unenforced_audit_is_opt_in, unenforced_audit_cache_is_keyed_on_every_input,
     nested_walks_reuse_cached_audits, replacement_runs_on_another_seat,
+    explicit_same_model_retry_preserves_the_failed_assignment, same_model_retry_rejects_changed_effort,
+    same_model_retry_preserves_an_incomplete_proof_during_retirement,
     replacement_reproduces_a_specialist_assignment,
     replacement_reproduces_a_full_owner_over_a_delta,
     replacement_accepts_only_durable_provider_exit_3,
@@ -5624,6 +5740,8 @@ groups = {
         unenforced_audit_is_opt_in, unenforced_audit_cache_is_keyed_on_every_input,
         nested_walks_reuse_cached_audits,
     ),
+    'same_model_retry': (explicit_same_model_retry_preserves_the_failed_assignment, same_model_retry_rejects_changed_effort,
+                         same_model_retry_preserves_an_incomplete_proof_during_retirement),
     'replacement': (
         replacement_runs_on_another_seat, replacement_accepts_only_durable_provider_exit_3,
         replacement_reproduces_a_specialist_assignment,
@@ -5697,6 +5815,10 @@ test_evidence_hardening_scale_receipts() {
 
 test_evidence_hardening_replacement() {
   REV_EVIDENCE_GROUP=replacement evidence_hardening
+}
+
+test_evidence_same_model_retry() {
+  REV_EVIDENCE_GROUP=same_model_retry evidence_hardening
 }
 
 test_evidence_current_coverage() {
