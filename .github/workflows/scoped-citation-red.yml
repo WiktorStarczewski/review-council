@@ -1,0 +1,30 @@
+name: Scoped citation regression
+on:
+  push:
+    branches: [ci/council-whole-tree-citations-red-20261210]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8f8806a09c591c4bd113ff7730139d27624727d5
+          persist-credentials: false
+      - name: Verify the scoped prompt fails the citation assertions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 8f8806a09c591c4bd113ff7730139d27624727d5
+          set +e
+          bash plugins/review-council/tests/run-tests.sh whole_tree_path_alias_keeps_full_citations 2>&1 | tee "$RUNNER_TEMP/scoped-citation-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 1
+          grep -F 'whole-tree path alias keeps full source citations' "$RUNNER_TEMP/scoped-citation-red.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scoped-citation-red
+          path: ${{ runner.temp }}/scoped-citation-red.log
