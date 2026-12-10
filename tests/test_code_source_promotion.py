@@ -370,6 +370,35 @@ class CodeSourcePromotionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'capacity share paths do not follow its components'):
             evidence.validate_share_assignments(manifest, full, components, None)
 
+    def test_partition_interface_cannot_lose_current_or_historical_bytes(self):
+        evidence = load_evidence()
+        current, historical = 'current', 'historical'
+        owned, peer = 'src/owned.py', 'src/peer.py'
+        owner_id = ('100644', 'owned-blob')
+        component = {'id': 'cluster', 'files': [owned, peer], 'boundary': [owned, peer],
+                     'edges': [{'source': owned, 'target': peer, 'kind': 'local-import'}]}
+        assignment = {'adapter': 'codex', 'scope': 'share', 'share_paths': [owned],
+                      'components': ['cluster'], 'partition_interfaces': {'cluster': [peer]}}
+        for preferred, peer_body in ((current, b'x' * 40000 + b'\n'),
+                                     (historical, b'x' * 40000 + b'\n'),
+                                     (current, None), (current, b''), (historical, None)):
+            with self.subTest(tree=preferred, missing=peer_body is None, length=len(peer_body or b'')):
+                peer_id = ('100644', 'peer-blob')
+                entries = {current: {owned: owner_id}, historical: {}}
+                other_tree = historical if preferred == current else current
+                blobs = {owner_id: b'owned_current = 1\n', ('100644', 'other-peer'): b'not_the_required_tree = 1\n'}
+                entries[other_tree][peer] = ('100644', 'other-peer')
+                if peer_body is not None:
+                    entries[preferred][peer] = peer_id
+                    blobs[peer_id] = peer_body
+                facts = {'hunks': [{'path': owned, 'sha256': 'hunk'}], 'call_sites': [],
+                         'related_tests': [], 'gates': [], 'symbols': [
+                             {'path': peer, 'name': 'peer', 'line': 1, 'line_end': 1, 'blob_tree': preferred}]}
+                with self.assertRaisesRegex(ValueError, 'required partition interface'):
+                    evidence.plan_source_context(current, historical, facts, [component], {'sol-s1': assignment},
+                                                 None, 'interface', (entries[current], entries[historical], blobs, {}),
+                                                 compact=True, reuse_patch_navigation=True)
+
     def test_missing_import_target_still_refuses_before_manifest_publication(self):
         fixture = self.fixture()
         fixture.write('Cargo.toml', '[package]\nname = "fixture_game"\nversion = "0.1.0"\n')

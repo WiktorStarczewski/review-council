@@ -1612,6 +1612,13 @@ def verification_capacity_partitions_connected_specialist():
         roster_path.write_text(json.dumps(roster))
         paths = [f'node_{index:02d}.py' for index in range(12)]
         connected = set(paths[:8])
+        original_base = git('rev-parse', 'HEAD')
+        write('node_03.py', 'def rule_03():\n    return "old interface"\n')
+        write('test_cross.py', 'from node_03 import rule_03\nassert rule_03() == "old interface"\n')
+        git('add', 'node_03.py', 'test_cross.py')
+        git('commit', '-qm', 'historical test dependency')
+        scope_path = session / 'scope.env'
+        scope_path.write_text(scope_path.read_text().replace(original_base, git('rev-parse', 'HEAD')))
         for index, path in enumerate(paths):
             imported = f'from node_{index - 1:02d} import rule_{index - 1:02d}\n\n' if 0 < index < 8 else ''
             body = ''.join(f'    value_{line:03d} = "{index:02d}-{line:03d}-' + 'x' * 70 + '"\n'
@@ -1621,7 +1628,8 @@ def verification_capacity_partitions_connected_specialist():
         write('test_cross.py', 'from node_00 import rule_00\nfrom node_07 import rule_07\nassert rule_00() == rule_07()\n')
         paths.append('test_cross.py')
         (session / 'files.txt').write_text('\n'.join(['main.py', *paths]) + '\n')
-        (session / 'untracked.txt').write_text('\n'.join(paths) + '\n')
+        (session / 'untracked.txt').write_text('\n'.join(
+            path for path in paths if path not in ('node_03.py', 'test_cross.py')) + '\n')
 
         def capacity(name, window):
             cache = session.parent / name
@@ -1689,6 +1697,10 @@ def verification_capacity_partitions_connected_specialist():
         rows = [row for shard in packet['shards'] for row in shard['ranges']] + packet['required_source_ranges']
         assert all(any(row['path'] == peer and 'declaration:partition-interface' in row['reasons']
                        for row in rows) for peer in other_end), ('required cut interface', test_owner, other_end)
+        assert 'node_03.py' not in scopes[test_owner]['share_paths']
+        assert any(row['path'] == 'node_03.py' and row['blob_tree'] == bounded['base_tree']
+                   and 'declaration:partition-interface' in row['reasons'] for row in rows), (
+                       'required historical cut interface', test_owner)
 
         original = path.read_bytes()
         expanded = module.expand_manifest(json.loads(original))
