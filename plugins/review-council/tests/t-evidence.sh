@@ -947,7 +947,7 @@ def fixture(name='repo', object_format=None, adapter='agent'):
             for seat in json.loads(mpath.read_text())['assignments']:
                 (session / f'r{label}-{seat}.prompt.md').write_text(call('render', mpath, seat))
                 (session / f'r{label}-{seat}.json').write_text(json.dumps({
-                    'summary': 'verified', 'findings': (findings or {}).get(seat, [])}))
+                    'summary': 'verified', 'findings': (findings or {}).get(seat, [])}, separators=(',', ':')))
                 (session / f'r{label}-{seat}.exit').write_text('0\n')
                 write_agent_audit(session, label, seat)
             call('receipt', session, label)
@@ -1684,11 +1684,11 @@ def verification_capacity_partitions_connected_specialist():
         integration = [physical for physical, logical in launch if logical == owner]
         test_owner = next(physical for physical in integration if 'test_cross.py' in scopes[physical]['share_paths'])
         other_end = {'node_00.py', 'node_07.py'} - set(scopes[test_owner]['share_paths'])
-        assert other_end and other_end <= packet_paths(test_owner)
+        assert other_end and other_end <= packet_paths(test_owner), (test_owner, other_end)
         packet = bounded['source_context']['seats'][test_owner]
         rows = [row for shard in packet['shards'] for row in shard['ranges']] + packet['required_source_ranges']
         assert all(any(row['path'] == peer and 'declaration:partition-interface' in row['reasons']
-                       for row in rows) for peer in other_end)
+                       for row in rows) for peer in other_end), ('required cut interface', test_owner, other_end)
 
         original = path.read_bytes()
         expanded = module.expand_manifest(json.loads(original))

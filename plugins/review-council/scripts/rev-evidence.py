@@ -358,10 +358,13 @@ def with_manifest_shares(roster, manifest):
     if not shares:
         return roster
     rows = list(roster['seats'])
+    roster_ids = {row['seat'] for row in rows}
     for owner, record in shares.items():
-        base = next((row for row in roster['seats'] if row.get('seat') == owner), None)
+        base = next((row for row in roster['seats'] if row.get('seat') == owner and not row.get('extra')), None)
         if base is None:
-            raise ValueError('capacity share owner is absent from the roster')
+            raise ValueError('capacity share owner is absent from the frozen core roster')
+        if roster_ids.intersection(record['seats']):
+            raise ValueError('capacity share alias collides with the frozen roster')
         rows.extend(share_row(base, seat) for seat in record['seats'])
     return dict(roster, seats=rows)
 
@@ -567,6 +570,8 @@ def manifest_bytes(manifest):
     """The manifest as stored, refused when over the bound every seat reader enforces."""
     stored = dict(manifest, source_context=wire_source_context(manifest['source_context']))
     raw = encoded(stored)
+    if len(raw) > MANIFEST_MAX_BYTES and manifest.get('partitioned_shares'):
+        raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
     if len(raw) > MANIFEST_MAX_BYTES:
         largest = ', '.join(f'{name} ({size} bytes)' for name, size in manifest_contributors(stored))
         raise ValueError(f'evidence manifest is {len(raw)} bytes, over the {MANIFEST_MAX_BYTES} '
@@ -4818,6 +4823,26 @@ def bisect_capacity_paths(paths, components, patches):
     return result
 
 
+def partition_interfaces(primary, logical_paths, components):
+    """For each owned component, bind opposite endpoints of every dependency across this cut."""
+    primary = set(primary)
+    outside = set(logical_paths) - primary
+    interfaces = {}
+    for component in components:
+        owned = primary.intersection(component['files'])
+        if not owned:
+            continue
+        peers = set()
+        for edge in component['edges']:
+            if edge['source'] in owned and edge['target'] in outside:
+                peers.add(edge['target'])
+            if edge['target'] in owned and edge['source'] in outside:
+                peers.add(edge['source'])
+        if peers:
+            interfaces[component['id']] = sorted(peers)
+    return interfaces
+
+
 def plan_cluster_assignments(chosen, owner, clusters):
     specialists = [seat for seat in chosen if seat != owner]
     assigned = {seat: [] for seat in chosen}
@@ -5070,16 +5095,19 @@ def source_components_for_assignment(assignment, components):
     if 'share_paths' not in assignment:
         return result
     primary = set(assignment['share_paths'])
+    interfaces = assignment.get('partition_interfaces', {})
     for index, component in enumerate(result):
         files = set(component['files'])
-        if files <= primary:
+        peers = interfaces.get(component['id'], [])
+        if files <= primary and not peers:
             continue
         owned = files & primary
-        boundary = owned | {edge[key] for edge in component['edges']
-                            if edge['source'] in owned or edge['target'] in owned
-                            for key in ('source', 'target')}
+        boundary = (set(component['boundary']) if files <= primary else
+                    owned | {edge[key] for edge in component['edges']
+                             if edge['source'] in owned or edge['target'] in owned
+                             for key in ('source', 'target')})
         result[index] = dict(component, files=sorted(owned), boundary=sorted(boundary),
-                             partition_peers=sorted((boundary & files) - owned))
+                             partition_peers=peers)
     return result
 
 
@@ -5698,7 +5726,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             for peer in component.get('partition_peers', []):
                 symbols = symbols_by_path.get(peer) or [{'line': 1, 'line_end': 16}]
                 for symbol in symbols:
-                    add('declaration', 'declaration:code-proof', peer,
+                    add('declaration', 'declaration:partition-interface', peer,
                         symbol['line'], symbol['line_end'], [component], symbol.get('blob_tree'))
             tests = [tests_by_path[path] for path in component['boundary'] if path in tests_by_path]
             if tests:
@@ -5979,7 +6007,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             if plan_clusters is None:
                 promoted_indices = {
                     index for index, row in enumerate(omitted_source_ranges)
-                    if 'declaration:code-proof' in row['reasons']}
+                    if {'declaration:code-proof', 'declaration:partition-interface'}.intersection(row['reasons'])}
             else:
                 promoted_indices = set(grouped_plan_source_promotions(
                     assignment, plan_clusters, delivered, omitted_source_ranges,
@@ -6565,7 +6593,7 @@ def replacement_assignment_matches(binding, parent, child):
     if binding.get('mirrors_parent') is True and parent['scope'] in MIRRORED_SCOPES:
         return all(child.get(key) == parent.get(key) for key in (
             'scope', 'full_state', 'components', 'patch_sha256', 'patch_bytes', 'patch_lines',
-            'share_of', 'share_paths'))
+            'share_of', 'share_paths', 'partition_interfaces'))
     return child['scope'] == 'full'
 
 
@@ -6606,13 +6634,13 @@ def validate_share_assignments(manifest, full, components, mirror):
             raise ValueError('capacity shares do not cover their logical components: ' + logical)
         expected = (set(full) if logical == owner else
                     {path for component in relevant for path in component['files']})
-        bundle = assigned[record['seats'][0]]['bundle']
+        bundle = assigned[record['seats'][0]].get('bundle')
         claimed = set()
         for seat in record['seats']:
             assignment = assigned[seat]
             paths = assignment.get('share_paths')
             if (assignment['share_of'] != logical or assignment['scope'] != 'share'
-                    or assignment['bundle'] != bundle or not isinstance(paths, list) or not paths
+                    or assignment.get('bundle') != bundle or not isinstance(paths, list) or not paths
                     or any(not isinstance(path, str) for path in paths)
                     or paths != sorted(set(paths)) or not set(paths) <= expected or claimed & set(paths)):
                 raise ValueError('invalid capacity share: ' + seat)
@@ -6620,6 +6648,11 @@ def validate_share_assignments(manifest, full, components, mirror):
             if (assignment.get('components') != [c['id'] for c in included]
                     or (not partitioned and any(not set(c['files']) <= set(paths) for c in included))):
                 raise ValueError('capacity share paths do not follow its components: ' + seat)
+            if (partitioned and assignment.get('partition_interfaces')
+                    != partition_interfaces(paths, expected, relevant)):
+                raise ValueError('capacity share dependency interfaces do not match its cut: ' + seat)
+            if not partitioned and 'partition_interfaces' in assignment:
+                raise ValueError('capacity share dependency interfaces require path partitions: ' + seat)
             if Path(assignment['patch']).read_bytes() != b''.join(full[path] for path in paths):
                 raise ValueError('capacity share patch coverage mismatch: ' + seat)
             claimed.update(paths)
@@ -7555,7 +7588,8 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
             raise ValueError('invalid assignment structure')
         mode = assignment['scope']
         if (not SAFE_NAME.fullmatch(seat) or mode not in ('full', 'semantic', 'delta', 'closure', 'share')
-                or ('share_of' in assignment) is not (mode == 'share')):
+                or ('share_of' in assignment) is not (mode == 'share')
+                or ('partition_interfaces' in assignment and mode != 'share')):
             raise ValueError('invalid assignment')
         suffix = ('full' if mode == 'full' else
                   'plan-closure' if mode == 'closure' and 'plan_clusters' not in assignment else seat)
@@ -7599,6 +7633,8 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
     # A split owner is not launched; its shares are. Roles and topology still follow the owner.
     launched = (core - set(shares)) | {seat for record in shares.values() for seat in record['seats']}
     collapsed = logical_assignments(manifest, shares)
+    if manifest.get('partitioned_shares') and set(collapsed) != core:
+        raise ValueError('partitioned verification does not cover the frozen core roster')
     bundles_by_seat = {seat: assignment['bundle'] for seat, assignment in assigned.items()}
     expected_seats = set(numeric['launched_seats']) if numeric is not None else launched
     if not set(assigned) <= expected_seats or (
@@ -7821,7 +7857,9 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
             chosen = {row['seat']: assigned[row['seat']] for row in roster['seats']
                       if row['seat'] in assigned and not row.get('share_of')}
             basis = {name: patch for name, patch in changes if categories[name] == 'semantic'}
-            if manifest['components'] != components_for(basis, evidence['dependencies'], chosen, owner, previous.get('findings')):
+            if manifest['components'] != components_for(
+                    basis, evidence['dependencies'], chosen, owner,
+                    previous.get('routing_findings', previous.get('findings'))):
                 raise ValueError('component ownership does not match predecessor findings')
     elif phase == 'plan' and manifest['schema_version'] == 4:
         reference = manifest['predecessor']
@@ -8491,6 +8529,11 @@ def prior_coverage(session, repo, base_tree, reference=None, seen=None):
         if receipt.get('findings') != ownership:
             receipt['findings'] = []
             receipt['ownership_fallback_reason'] = 'missing or invalid prior finding ownership'
+        if manifest.get('partitioned_shares'):
+            aliases = {seat: assignment.get('share_of', seat)
+                       for seat, assignment in manifest['assignments'].items()}
+            receipt['routing_findings'] = [dict(finding, owners=sorted({aliases[seat] for seat in finding['owners']}))
+                                           for finding in receipt['findings']]
         repo.tree(receipt['snapshot_tree'])
         return {'status': 'valid', 'coverage': dict(receipt, coverage_reference=head), 'reason': None}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as error:
@@ -9028,7 +9071,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         plan_assignments = {}; plan_delta_assignments = {}
         components = components_for(
             basis, data['dependencies'], chosen, owner,
-            previous.get('findings') if use_delta else None)
+            previous.get('routing_findings', previous.get('findings')) if use_delta else None)
         if mirror is not None:
             components = mirrored_components(mirror, executor, owner)
     scopes = {}
@@ -9076,6 +9119,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             scopes[seat].update(cursor_sdk_identity(roster_seat))
         if mode == 'share':
             scopes[seat].update(share_of=parent['share_of'], share_paths=parent['share_paths'])
+            if 'partition_interfaces' in parent:
+                scopes[seat]['partition_interfaces'] = parent['partition_interfaces']
         if mirror is not None and not replacement_assignment_matches(
                 parent_assignment, mirror['assignment'], scopes[seat]):
             raise ValueError('repair child does not match its parent assignment')
@@ -9159,6 +9204,11 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
                 specialist_artifacts.pop(Path(scopes[logical]['patch']).name)
             scopes, bodies, artifacts = apply_capacity_shares(
                 session, prefix, logical, scopes, patch_map, parts)
+            if partitioned_shares:
+                logical_paths = {path for part in parts for path in part['paths']}
+                for index, part in enumerate(parts, 1):
+                    scopes[f'{logical}-s{index}']['partition_interfaces'] = partition_interfaces(
+                        part['paths'], logical_paths, components)
             patch_bodies.update(bodies)
             specialist_artifacts.update(artifacts)
         patch_sets, patch_chunk_artifacts = patch_sets_for(scopes, patch_bodies, prefix, chunk_mode)
