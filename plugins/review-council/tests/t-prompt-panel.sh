@@ -287,3 +287,34 @@ SH
       "$SCRIPTS/rev-prompt.sh" "$S" 5 --panel "$T/panel-malformed.tsv"
   )
 }
+
+test_scoped_plan_cites_frozen_source_or_inline_plan() {
+  ( local R="$T/scoped-plan-root" S="$T/scoped-plan-session" TSV="$T/scoped-plan.tsv"
+    panel_prompt_fixture "$R" "$S" "$TSV" || return
+    python3 - "$S/scope.env" <<'PY_SCOPE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("REV_SCOPE='branch'", "REV_SCOPE='a.txt'"))
+PY_SCOPE
+    cat > "$S/fix-plan.md" <<'PLAN'
+## C-01 - keep the changed value visible
+Findings: F1
+Rule: Keep the changed value visible.
+Sites: a.txt:1 (found by: grep --exclude-dir=.git --null -r -n -- 'changed' .)
+Test: a.txt - Check the displayed value.
+Prediction: The displayed value assertion fails if the change is reverted.
+PLAN
+    local plan_hash manifest prompt
+    plan_hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md") || return
+    manifest=$(python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p --phase plan \
+      --plan "$S/fix-plan.md" --plan-sha256 "$plan_hash" --full-seat sol \
+      --assignment sol=plan-completeness) || return
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1p sol plan-completeness check \
+      --plan "$S/r1p-plan.md" --evidence "$manifest") || return
+    assert_grep "scoped plan identifies the frozen source boundary" "$prompt" \
+      'Only a.txt is overlaid from the reviewed source'
+    assert_grep "scoped plan gives the exact citation for a cross-scope omission" "$prompt" \
+      'cite the numbered line in `r1p-plan.md`'
+  )
+}

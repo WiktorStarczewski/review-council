@@ -6,6 +6,8 @@
 
 - Fit oversized review assignments by packing exact source proofs into bounded packets while retaining every required range and the existing context limits.
 - Keep original dependency groups and historical source proofs intact when spreading full-state verification across multiple assignments.
+- Show the frozen source boundary in scoped fix-plan prompts and direct reviewers to cite the inline plan for cross-scope omissions.
+- Run the deterministic release verifier on Ubuntu 24.04.
 
 ## 0.10.9
 
