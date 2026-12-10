@@ -1145,10 +1145,17 @@ test_seat_codex_review_turn_refusal_is_a_hard_audit_failure() {
     target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
       "$S/r1-codex-luna.prompt.md")
     mkdir -p "$S/calls"; : > "$S/calls.log"
-    SHIM_MODE=exitcode SHIM_EXIT_CODE=8 SHIM_CALLS_FILE="$S/calls.log" \
-      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
-    assert_eq "a CLI exit 8 with no refusal is an unusable seat" "$?" 2
-    assert_exit "and leaves no read audit, so its exact retry runs" 1 test -e "$S/r1-codex-luna.read-audit.json"
+    local diagnostic
+    for diagnostic in 'codex adapter: prepared evidence read audit rejected the stream: diagnostic' \
+      'codex adapter: review turn ran a command the read audit rejects (unsupported-shell-command)'; do
+      SHIM_MODE=exitcode SHIM_EXIT_CODE=8 SHIM_EXIT_STDERR="$diagnostic" SHIM_CALLS_FILE="$S/calls.log" \
+        "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+      assert_eq "a CLI exit 8 is an unusable seat" "$?" 2
+      assert_exit "provider diagnostics do not create a hard read-audit failure" 1 \
+        test -e "$S/r1-codex-luna.read-audit.json"
+    done
+    assert_eq "the exact retry reaches the provider despite its diagnostic text" \
+      "$(wc -l < "$S/calls.log" | tr -d ' ')" 2
     : > "$S/calls.log"
     SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" \
       SHIM_REVIEW_EXTRA_COMMAND='node --test src/lib.py' SHIM_STAGE_DIR="$S/calls" \
