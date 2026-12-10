@@ -242,16 +242,18 @@ sys.exit(main())
     run('receipt', session, '4'); assert (session / 'r4-coverage.receipt.json').read_bytes() == receipt
     assert (session / 'r4-delta.patch').read_text() == patch
     assert re.search(r'^index [0-9a-f]{40}\.\.[0-9a-f]{40}(?: [0-9]{6})?$', full, re.M)
-    matches = module.patch_matches
+    def matches(recorded, canonical):
+        return module.patch_matches(recorded, [('example', canonical)])
+    header = b'diff --git a/example b/example\n'
     old_index = b'index abcdef0..1234567 100644\n'
     full_index = b'index ' + b'abcdef0' + b'0' * 33 + b'..1234567' + b'0' * 33 + b' 100644\n'
-    assert matches(old_index, full_index)
-    assert not matches(old_index.replace(b'abcdef0', b'abcdef1'), full_index)
-    assert not matches(old_index.replace(b'1234567', b'1234568'), full_index)
-    assert not matches(old_index.replace(b'100644', b'100755'), full_index)
-    assert not matches(b'+' + old_index, b'+' + full_index)
-    assert not matches(old_index + b'+new\n', full_index)
-    binary_pointer = b'diff --git a/image b/image\nBinary-File-Pointer\npath image\n'
+    assert matches(header + old_index, header + full_index)
+    assert not matches(header + old_index.replace(b'abcdef0', b'abcdef1'), header + full_index)
+    assert not matches(header + old_index.replace(b'1234567', b'1234568'), header + full_index)
+    assert not matches(header + old_index.replace(b'100644', b'100755'), header + full_index)
+    assert not matches(header + b'+' + old_index, header + b'+' + full_index)
+    assert not matches(header + old_index + b'+new\n', header + full_index)
+    binary_pointer = header + b'Binary-File-Pointer\npath example\n'
     assert not matches(binary_pointer + old_index, binary_pointer + full_index), 'binary metadata must match exactly'
     write('main.py', (root / 'main.py').read_text() + '# later\n')
     run('receipt', session, '4', good=False)
