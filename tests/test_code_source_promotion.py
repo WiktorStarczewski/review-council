@@ -188,7 +188,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
         ]}))
         catalog = fixture.session.parent / 'models.json'
         catalog.write_text(json.dumps({'models': [{
-            'slug': model, 'visibility': 'list', 'context_window': 360_000,
+            'slug': model, 'visibility': 'list', 'context_window': 450_000,
             'effective_context_window_percent': 100,
         }]}))
         fixture.env['REVIEW_COUNCIL_CODEX_MODELS_CACHE'] = str(catalog)
