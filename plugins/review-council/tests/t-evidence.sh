@@ -33,13 +33,25 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
         return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode().strip()
     def write(path, data):
         p = root / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(data)
-    def run(*args, good=True):
+    def run(*args, good=True, legacy=False):
         env = dict(os.environ, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1')
-        p = subprocess.run([sys.executable, script, *map(str, args)], capture_output=True, text=True, env=env)
+        wrapper = '''
+import runpy, sys
+from pathlib import Path
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+main = runpy.run_path(sys.argv[0])['main']
+flags = main.__globals__['DIFF']
+if '--full-index' in flags:
+    flags.remove('--full-index')
+sys.exit(main())
+'''
+        runner = [sys.executable, '-c', wrapper, script] if legacy else [sys.executable, script]
+        p = subprocess.run([*runner, *map(str, args)], capture_output=True, text=True, env=env)
         assert (p.returncode == 0) == good, (args, p.returncode, p.stdout, p.stderr)
         return p.stdout
-    def prepare(label, phase='discovery', *extra):
-        run('prepare', session, label, '--phase', phase, *extra)
+    def prepare(label, phase='discovery', *extra, legacy=False):
+        run('prepare', session, label, '--phase', phase, *extra, legacy=legacy)
         return json.loads((session / f'r{label}-evidence.manifest.json').read_text())
     def agent_audit(label, seat, manifest):
         assignment = manifest['assignments'][seat]
@@ -139,6 +151,7 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
                 for p in (root / '.git').rglob('*') if p.is_file()}
     git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid')
     git('config', 'commit.gpgsign', 'false')
+    git('config', 'core.abbrev', '7')
     write('main.py', 'def calculate():\n    return 1\n' + '\n' * 15 + 'def stable():\n    return 1\n')
     write('deleted.py', 'gone\n'); write('package-lock.json', '{}\n')
     write('replaced.txt', 'old file\n')
@@ -207,7 +220,7 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
     prepare('3'); results('3'); run('receipt', session, '3')
     oldfacts = json.loads((session / 'r3-evidence.json').read_text())
     write('main.py', (root / 'main.py').read_text().replace('return 3', 'return 4', 1))
-    delta = prepare('4', 'verification', *args)
+    delta = prepare('4', 'verification', *args, legacy=True)
     assert delta['assignments']['sonnet']['scope'] == 'full'
     assert delta['assignments']['sol']['scope'] == 'delta', delta['fallback_reason']
     patch = (session / 'r4-delta.patch').read_text()
@@ -224,7 +237,11 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
         run('receipt', session, '4', good=False); assert (session / 'coverage-head.json').read_bytes() == head
         p.write_bytes(saved)
     run('receipt', session, '4'); receipt = (session / 'r4-coverage.receipt.json').read_bytes()
+    assert re.search(r'^index [0-9a-f]{7}\.\.[0-9a-f]{7}(?: [0-9]{6})?$', patch, re.M)
+    git('config', 'core.abbrev', '15')
     run('receipt', session, '4'); assert (session / 'r4-coverage.receipt.json').read_bytes() == receipt
+    assert (session / 'r4-delta.patch').read_text() == patch
+    assert re.search(r'^index [0-9a-f]{40}\.\.[0-9a-f]{40}(?: [0-9]{6})?$', full, re.M)
     write('main.py', (root / 'main.py').read_text() + '# later\n')
     run('receipt', session, '4', good=False)
     prepare('5', 'verification', *args); results('5')
