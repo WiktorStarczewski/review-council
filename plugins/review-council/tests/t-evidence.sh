@@ -3621,6 +3621,50 @@ def fail_parent_launch(session, call, label, seat):
     (session / f'r{label}-{seat}.exit').write_text('2\n')
     (session / f'r{label}-{seat}.audit-invalid.json').write_text('{"summary":"kept","findings":[]}\n')
 
+def explicit_same_model_retry_preserves_the_failed_assignment():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        roster = {'seats': [
+            {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol',
+             'effort': 'high' if seat == 'opus' else 'xhigh'} for seat in seats]}
+        (session / 'roster.json').write_text(json.dumps(roster))
+        parent = prepare()
+        manifest_path = session / 'r1-evidence.manifest.json'
+        prompt = session / 'r1-sol.prompt.md'
+        prompt.write_text(call('render', manifest_path, 'sol'))
+        (session / 'r1-sol.exit').write_text('2\n')
+        (session / 'r1-sol.audit-invalid.json').write_text('{"summary":"failed proof","findings":[]}\n')
+
+        args = ('--assignment', 'terra=simplicity', '--parent-assignment', '1:sol')
+        call('prepare', session, '1x', '--phase', 'repair', *args, good=False,
+             error='replacement executor must advance the default model chain')
+        child = prepare('1x', 'repair', *args, '--same-model-retry')
+        assert child['parent_assignment']['same_model_retry'] is True
+        assert child['parent_assignment']['seat'] == 'sol'
+        assert child['snapshot_tree'] == parent['snapshot_tree']
+        assert child['assignments']['terra']['bundle'] == parent['assignments']['sol']['bundle']
+        assert child['replacement_executor']['model'] == 'gpt-6.2-sol'
+        assert child['replacement_executor']['effort'] == 'xhigh'
+        call('verify', session / 'r1x-evidence.manifest.json')
+        assert prepare('1x', 'repair', *args, '--same-model-retry') == child
+        call('prepare', session, '1x2', '--phase', 'repair', *args, '--same-model-retry', good=False,
+             error='same-model retry already prepared for this assignment')
+
+
+def same_model_retry_rejects_changed_effort():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        roster = {'seats': [
+            {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol',
+             'effort': 'high' if seat == 'terra' else 'xhigh'} for seat in seats]}
+        (session / 'roster.json').write_text(json.dumps(roster))
+        prepare()
+        (session / 'r1-sol.prompt.md').write_text(call('render', session / 'r1-evidence.manifest.json', 'sol'))
+        (session / 'r1-sol.exit').write_text('2\n')
+        (session / 'r1-sol.audit-invalid.json').write_text('{"summary":"failed proof","findings":[]}\n')
+        call('prepare', session, '1x', '--phase', 'repair', '--assignment', 'terra=simplicity',
+             '--parent-assignment', '1:sol', '--same-model-retry', good=False,
+             error='same-model retry must preserve the adapter, model, and effort')
+
+
 def replacement_reproduces_a_specialist_assignment():
     no_context = {'REV_SOURCE_CONTEXT': '0'}
     with fixture(adapter='claude') as (root, session, git, write, call, prepare, finish):
@@ -5624,6 +5668,7 @@ groups = {
         unenforced_audit_is_opt_in, unenforced_audit_cache_is_keyed_on_every_input,
         nested_walks_reuse_cached_audits,
     ),
+    'same_model_retry': (explicit_same_model_retry_preserves_the_failed_assignment, same_model_retry_rejects_changed_effort),
     'replacement': (
         replacement_runs_on_another_seat, replacement_accepts_only_durable_provider_exit_3,
         replacement_reproduces_a_specialist_assignment,
@@ -5697,6 +5742,10 @@ test_evidence_hardening_scale_receipts() {
 
 test_evidence_hardening_replacement() {
   REV_EVIDENCE_GROUP=replacement evidence_hardening
+}
+
+test_evidence_same_model_retry() {
+  REV_EVIDENCE_GROUP=same_model_retry evidence_hardening
 }
 
 test_evidence_current_coverage() {
