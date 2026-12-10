@@ -348,3 +348,20 @@ PY_SCOPE
     done
   )
 }
+
+test_whole_tree_path_alias_keeps_full_citations() {
+  ( local R="$T/whole-tree-root" S="$T/whole-tree-session" TSV="$T/whole-tree.tsv"
+    panel_prompt_fixture "$R" "$S" "$TSV" || return
+    python3 - "$S/scope.env" <<'PY_SCOPE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("REV_SCOPE='branch'", "REV_SCOPE='././'"))
+PY_SCOPE
+    local manifest prompt
+    manifest=$(panel_prompt_prepare "$S" 1 verification) || return
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1 sol correctness-boundaries check --evidence "$manifest") || return
+    assert_eq "whole-tree path alias keeps full source citations" \
+      "$(grep -Fc 'Cite the scoped cause in the frozen source' "$prompt")" 0
+  )
+}
