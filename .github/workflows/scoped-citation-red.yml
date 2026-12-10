@@ -1,0 +1,30 @@
+name: Same-model repair regression
+on:
+  push:
+    branches: [ci/council-same-model-retry-binding-red-20261210]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1082cc3b43a90cbce5955522de1ad9d314ac35c1
+          persist-credentials: false
+      - name: Verify the same-model retry immutability assertion fails
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1082cc3b43a90cbce5955522de1ad9d314ac35c1
+          set +e
+          bash plugins/review-council/tests/run-tests.sh evidence_same_model_retry 2>&1 | tee "$RUNNER_TEMP/scoped-citation-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 1
+          grep -F 'FAIL explicit_same_model_retry_preserves_the_failed_assignment' "$RUNNER_TEMP/scoped-citation-red.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scoped-citation-red
+          path: ${{ runner.temp }}/scoped-citation-red.log
