@@ -3698,6 +3698,13 @@ def same_model_retry_preserves_an_incomplete_proof_during_retirement():
         (session / 'r1-sol.exit').write_text('2\n')
         assert prepare('1x', 'repair', *args) == child
         call('verify', session / 'r1x-evidence.manifest.json')
+        (session / 'r1-sol.exit').unlink()
+        assert prepare('1x', 'repair', *args) == child
+        call('verify', session / 'r1x-evidence.manifest.json')
+        changed_result = {'summary': 'INCOMPLETE PROOF: different failure', 'findings': []}
+        (session / 'r1-sol.json').write_text(json.dumps(changed_result))
+        call('verify', session / 'r1x-evidence.manifest.json', good=False,
+             error='same-model retry terminal failure evidence changed')
 
         prepare('2')
         retired_prompt = session / 'r2-sol.prompt.md'
