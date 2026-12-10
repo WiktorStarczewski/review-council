@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.13
+
+- Keep patch evidence stable as Git object storage grows, and replay existing receipts and plans against their original source without rewriting evidence.
+
 ## 0.10.12
 
 - Allow one explicitly requested retry of an original failed review assignment using the same model and effort on a new, bound label.

@@ -86,7 +86,7 @@ AGY_NAVIGATION_TOTAL_LIMIT = 8 * 1024
 SAFE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
 DIFF = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames',
         '--no-indent-heuristic', '--diff-algorithm=myers', '--no-color',
-        '--unified=3', '--binary', '--src-prefix=a/', '--dst-prefix=b/']
+        '--unified=3', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/']
 OVERSIZED_BLOB = object()
 OBJECT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 OBJECT_QUERIES = {}
@@ -1452,6 +1452,26 @@ def split_patch(patch, paths):
     if set(result) != set(paths):
         raise ValueError('patch path inventory is incomplete')
     return result
+
+
+def patch_matches(recorded, canonical):
+    """Replay older patch headers against full Git object IDs without changing their bytes."""
+    if recorded == canonical:
+        return True
+    index_line = re.compile(rb'index ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})( [0-7]{6})?')
+    recorded_lines = recorded.split(b'\n')
+    canonical_lines = canonical.split(b'\n')
+    if len(recorded_lines) != len(canonical_lines):
+        return False
+    for old, full in zip(recorded_lines, canonical_lines):
+        if old == full:
+            continue
+        old_index = index_line.fullmatch(old)
+        full_index = index_line.fullmatch(full)
+        if (not old_index or not full_index or old_index[3] != full_index[3]
+                or not full_index[1].startswith(old_index[1]) or not full_index[2].startswith(old_index[2])):
+            return False
+    return True
 
 
 def object_query(args):
@@ -7718,7 +7738,7 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
             changes, delta_hunks, categories, unsafe = repo.changes(previous['snapshot_tree'], manifest['snapshot_tree'])
             canonical_delta = delta_hunks, categories
             actual = b''.join(patch for name, patch in changes if categories[name] == 'semantic')
-            if unsafe or delta != actual:
+            if unsafe or not patch_matches(delta, actual):
                 raise ValueError('delta is unsafe or incomplete')
             chosen = {row['seat']: assigned[row['seat']] for row in roster['seats']
                       if row['seat'] in assigned and not row.get('share_of')}
@@ -7747,7 +7767,7 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
                     previous['snapshot_tree'], manifest['snapshot_tree'])
                 actual = b''.join(patch for name, patch in changes
                                   if categories[name] == 'semantic')
-                if actual != (session / f'{prefix}-delta.patch').read_bytes():
+                if not patch_matches((session / f'{prefix}-delta.patch').read_bytes(), actual):
                     raise ValueError('plan predecessor delta changed')
                 if receipt_mode and unsafe:
                     raise ValueError('receipt-relative plan delta is unsafe or opaque')
@@ -7803,7 +7823,7 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
             raise ValueError('manifest base does not match pinned review base')
         patches, hunks, categories, _ = repo.changes(manifest['base_tree'], current)
         canonical_changes = hunks, categories
-        if (b''.join(p for _, p in patches) != (session / f'{prefix}-full.patch').read_bytes()
+        if (not patch_matches((session / f'{prefix}-full.patch').read_bytes(), b''.join(p for _, p in patches))
                 or sorted(categories) != manifest['paths'] or hunks != evidence.get('hunks')
                 or sorted(p for p in categories if categories[p] == 'semantic') != manifest['semantic_paths']):
             raise ValueError('cumulative patch does not cover the actual snapshot')

@@ -242,6 +242,15 @@ sys.exit(main())
     run('receipt', session, '4'); assert (session / 'r4-coverage.receipt.json').read_bytes() == receipt
     assert (session / 'r4-delta.patch').read_text() == patch
     assert re.search(r'^index [0-9a-f]{40}\.\.[0-9a-f]{40}(?: [0-9]{6})?$', full, re.M)
+    matches = module.patch_matches
+    old_index = b'index abcdef0..1234567 100644\n'
+    full_index = b'index ' + b'abcdef0' + b'0' * 33 + b'..1234567' + b'0' * 33 + b' 100644\n'
+    assert matches(old_index, full_index)
+    assert not matches(old_index.replace(b'abcdef0', b'abcdef1'), full_index)
+    assert not matches(old_index.replace(b'1234567', b'1234568'), full_index)
+    assert not matches(old_index.replace(b'100644', b'100755'), full_index)
+    assert not matches(b'+' + old_index, b'+' + full_index)
+    assert not matches(old_index + b'+new\n', full_index)
     write('main.py', (root / 'main.py').read_text() + '# later\n')
     run('receipt', session, '4', good=False)
     prepare('5', 'verification', *args); results('5')
