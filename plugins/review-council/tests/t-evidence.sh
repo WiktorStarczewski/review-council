@@ -1537,6 +1537,70 @@ def verification_source_context_change(change):
         assert {name: (session / name).read_bytes() for name in frozen_inputs} == frozen_inputs
         assert {name: (session / name).read_bytes() for name in sealed} == sealed
 
+def verification_delta_capacity_retries_cumulative_shares():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        model = 'gpt-6-luna'
+        roster_path = session / 'roster.json'
+        roster = json.loads(roster_path.read_text())
+        for seat in roster['seats']:
+            seat.update(model=model, effort='xhigh')
+        roster_path.write_text(json.dumps(roster))
+        paths = ['main.py', *(f'module_{index:02d}.py' for index in range(12))]
+        for index, path in enumerate(paths[1:]):
+            body = ''.join(f'    value_{line:03d} = "{index:02d}-{line:03d}-' + 'x' * 70 + '"\n'
+                           for line in range(330))
+            write(path, f'def module_{index:02d}():\n' + body + '    return value_000\n')
+        (session / 'files.txt').write_text('\n'.join(paths) + '\n')
+        (session / 'untracked.txt').write_text('\n'.join(paths[1:]) + '\n')
+
+        def capacity(name, window):
+            cache = session.parent / name
+            cache.write_text(json.dumps({'client_version': '0.0.0-test', 'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': window,
+                'effective_context_window_percent': 100}]}))
+            return {'REVIEW_COUNCIL_CODEX_MODELS_CACHE': str(cache),
+                    'REVIEW_COUNCIL_HOST': 'codex'}
+
+        roomy = capacity('roomy.json', 100_000_000)
+        reviewed = prepare('reviewed', 'risk', *assign, env=roomy)
+        assert 'shares' not in reviewed
+        finish('reviewed')
+        historical = {path: path.read_bytes() for path in session.glob('rreviewed-*')}
+        head = session / 'coverage-head.json'
+        historical[head] = head.read_bytes()
+        prior = module.prior_coverage(session, module.Repository(session), reviewed['base_tree'])
+        assert prior['status'] == 'valid', prior
+
+        write('main.py', (root / 'main.py').read_text().replace('return 2', 'return 3', 1))
+        delta = prepare('delta', 'verification', *assign, env=roomy)
+        owner = delta['mechanical_owner']
+        assert delta['predecessor'] == json.loads(historical[head])
+        assert delta['delta_paths'] == ['main.py']
+        assert {seat for seat in seats if delta['assignments'][seat]['scope'] == 'delta'} == set(seats) - {owner}
+        limit = delta['task_capacity']['seats'][owner]['projected_context_tokens'] * 10 // 13
+        tight = capacity('tight.json', -(-limit * 100 // 55))
+
+        recovered = prepare('recovered', 'verification', *assign, env=tight)
+        delta_path = session / 'rdelta-evidence.manifest.json'
+        recovered_path = session / 'rrecovered-evidence.manifest.json'
+        assert call('same-source', delta_path, recovered_path).strip() == delta['snapshot_tree']
+        assert recovered['inputs'] == delta['inputs']
+        assert recovered['source_context']['enabled'] is True
+        assert recovered['fallback_reason'] is None and recovered['predecessor'] is None
+        assert recovered['semantic_paths'] == recovered['paths'] == sorted(paths)
+        share_seats = recovered['shares'][owner]['seats']
+        assert len(share_seats) >= 2
+        assert set(recovered['assignments']) == (set(seats) - {owner}) | set(share_seats)
+        assert sorted(path for seat in share_seats
+                      for path in recovered['assignments'][seat]['share_paths']) == sorted(paths)
+        assert {recovered['assignments'][seat]['scope'] for seat in set(seats) - {owner}} == {'semantic'}
+        call('verify', recovered_path, env=tight)
+        assert all(path.read_bytes() == raw for path, raw in historical.items())
+        finish('recovered')
+        coverage = json.loads(call('current-coverage', session))
+        assert coverage['eligible'] is True and coverage['snapshot_tree'] == delta['snapshot_tree'], coverage
+        assert all(path.read_bytes() == raw for path, raw in historical.items() if path != head)
+
 def verification_delta_retains_restored_path_source_context():
     verification_source_context_change('restored')
 
@@ -5618,7 +5682,8 @@ cases = (
     opaque_mode_transition, invalid_manifests, phase_and_predecessor_integrity,
     source_context_inputs_batches_uncached_blobs, source_context_memo_validation_guards,
     source_context_memo_reuses_shared_predecessor_reconstruction,
-    cumulative_verification_routing, verification_delta_retains_restored_path_source_context,
+    cumulative_verification_routing, verification_delta_capacity_retries_cumulative_shares,
+    verification_delta_retains_restored_path_source_context,
     verification_delta_source_context_controls, verification_nested_restoration_retains_instruction_context,
     verification_nested_restoration_refuses_unusable_instruction_budget, coverage_head_publication_is_monotonic,
     same_stat_and_index_flags, cstyle_enclosing_bodies, wallet_scale,
@@ -5698,6 +5763,7 @@ groups = {
         source_context_inputs_batches_uncached_blobs, source_context_memo_validation_guards,
         source_context_memo_reuses_shared_predecessor_reconstruction,
     ),
+    'verification_capacity': (verification_delta_capacity_retries_cumulative_shares,),
     'routing': (
         cumulative_verification_routing, verification_delta_retains_restored_path_source_context,
         verification_delta_source_context_controls, verification_nested_restoration_retains_instruction_context,
@@ -5803,6 +5869,10 @@ test_evidence_source_context_memo() {
 
 test_evidence_hardening_routing() {
   REV_EVIDENCE_GROUP=routing evidence_hardening
+}
+
+test_evidence_verification_delta_capacity() {
+  REV_EVIDENCE_GROUP=verification_capacity evidence_hardening
 }
 
 test_evidence_hardening_context() {

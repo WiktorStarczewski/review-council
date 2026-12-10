@@ -74,6 +74,29 @@ class ReviewPromptTests(unittest.TestCase):
         self.assertIn(b'Evidence manifest SHA-256: ', copy)
         self.assertEqual(self.prompt.read_bytes(), original)
 
+    def test_patch_backed_navigation_omits_repeated_reasons_only_in_the_launch_copy(self):
+        existing = self.claude.prompt.read_bytes()
+        patch_kind = b'Patch-proven source range: whole.py:1-4 '
+        marker = b'Patch-backed navigation reused: true\n'
+        self.assertEqual(existing.count(patch_kind), 1)
+        raw = existing.replace(patch_kind, marker + patch_kind)
+        prompt = self.session / 'patch-backed-navigation.prompt.md'
+        prompt.write_bytes(raw)
+
+        ordinary = self.compact(self.claude.prompt).splitlines()
+        launch = self.compact(prompt).splitlines()
+        patched = next(line for line in ordinary if line.startswith(patch_kind))
+        self.assertIn(b' reasons [', patched)
+        coordinates = patched.split(b'; assigned patch lines ', 1)[1].split(b' ', 1)[0]
+        shortened = b'whole.py: 1-4=' + coordinates
+        heading = b'Patch-proven source ranges (snapshot lines=assigned patch lines):'
+        self.assertNotIn(patched, launch)
+        self.assertIn(shortened, launch)
+        self.assertIn(heading, launch)
+        self.assertEqual([line for line in launch if line not in (shortened, heading)],
+                         [line for line in ordinary if line != patched])
+        self.assertEqual(prompt.read_bytes(), raw)
+
     def test_the_receipted_prompt_still_binds_its_manifest(self):
         manifest = self.session / 'r1-evidence.manifest.json'
         proc = subprocess.run(
