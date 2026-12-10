@@ -1107,7 +1107,7 @@ def bounded_navigation_markdown():
         data['limitations'] = [f'limitation{index}: ' + ('é' * 70 if index == 0 else 'y' * 70)
                                for index in range(7)]
         try:
-            packet = module.markdown(data, Path('complete-facts.json'))
+            packet = module.markdown(data)
         except ValueError as error:
             raise AssertionError(
                 f'optional rows must fit with complete navigation metadata: {error}') from error
@@ -1134,7 +1134,7 @@ def bounded_navigation_markdown():
 
         empty = {section: [] for section in sections}
         empty['limitations'] = ['preserve ✓']
-        empty_packet = module.markdown(empty, Path('complete-facts.json'))
+        empty_packet = module.markdown(empty)
         empty_text = empty_packet.decode()
         assert len(empty_packet) <= 16384
         assert empty_text.count('Omitted: 0;') == len(sections)
@@ -1146,7 +1146,7 @@ def bounded_navigation_markdown():
         too_large = {section: [] for section in sections}
         too_large['limitations'] = ['x' * 16384]
         try:
-            module.markdown(too_large, Path('complete-facts.json'))
+            module.markdown(too_large)
         except ValueError as error:
             assert str(error) == 'navigation packet exceeds byte limit'
         else:
