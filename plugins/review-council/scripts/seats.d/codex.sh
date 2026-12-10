@@ -4,8 +4,8 @@
 # Called by rev-seat.sh with the adapter environment contract:
 #   SEAT MODEL EFFORT MODE ROOT PROMPT SCHEMA OUT LOG RAW BASE
 # Streams the CLI's events to $RAW, one summarised line each to $LOG, leaves findings JSON at $OUT,
-# and exits with the CLI's own exit code, or 8 after a review turn that ran a command the read audit
-# rejects, its last log line naming the code. Validation, retries and failure classification are the
+# and exits with the CLI's own exit code, or 8 for a staged or review-turn audit rejection with a
+# refusal marker in the log. Validation, retries and failure classification are the
 # wrapper's job - this file is only the invocation and the quirks that come with it.
 #
 # Quirks that live here:
@@ -184,6 +184,7 @@ else
       case "$STEP_ACTION" in
         done) break;;
         run) [ -n "$STEP_PROMPT" ] || adapter_fail "invalid prepared evidence step";;
+        audit-refuse) adapter_fail "prepared evidence read audit rejected the stream: $STEP_PROMPT" 8;;
         refuse) adapter_fail "${STEP_PROMPT:-prepared evidence step refused}";;
         *) adapter_fail "invalid prepared evidence step";;
       esac

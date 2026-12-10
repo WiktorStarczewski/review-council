@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.14
+
+- Keep reviewer navigation within the assigned proof packet and retain a verifiable rejection when a prepared evidence stage fails its read audit.
+
 ## 0.10.13
 
 - Keep patch evidence stable as Git object storage grows, and replay existing receipts and plans against their original source without rewriting evidence.
