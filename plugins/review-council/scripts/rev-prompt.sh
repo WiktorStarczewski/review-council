@@ -662,6 +662,14 @@ EOC
     printf 'use at most %s repository tool calls. Finish required reads by call %s; start no new evidence path after call %s and reserve calls %s-%s for refutation and citations, then return the required JSON.\n\n' \
       "$CALL_LIMIT" "$REFUTATION_START" "$REFUTATION_START" "$((REFUTATION_START + 1))" "$CALL_LIMIT"
     echo '## Evidence and output'
+    if [ -n "$EVIDENCE" ] && [ -z "$PLAN" ]; then
+      case "$REV_SCOPE" in
+        branch|uncommitted|.|./|"$REV_ROOT"|"$REV_ROOT/") ;;
+        *)
+          printf '%s\n' "- The frozen snapshot overlays only $REV_SCOPE from the reviewed checkout. Live sibling files can differ from the snapshot or be absent. Read them only for context. Cite the scoped cause in the frozen source. Record a defect entirely in a live sibling file in the summary."
+          ;;
+      esac
+    fi
     printf '%s' '- Every finding names a file and lines you opened yourself. Its cited range must intersect '
     if [ "$HAS_PACKETS" = 1 ]; then printf 'a source-context packet range you opened or '; fi
     cat <<'EOC'

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.11
+
+- Direct scoped code reviewers to cite the frozen cause and record defects found only in live sibling files in their summary.
+
 ## 0.10.10
 
 - Fit oversized review assignments by packing exact source proofs into bounded packets while retaining every required range and the existing context limits.
