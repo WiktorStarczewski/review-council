@@ -6481,7 +6481,7 @@ def validate_share_assignments(manifest, full, components, mirror):
         ids = assignment.get('components')
         paths = assignment.get('share_paths')
         if (assignment['share_of'] != owner or assignment['scope'] != 'share'
-                or not isinstance(ids, list) or not ids or not isinstance(paths, list)
+                or not isinstance(ids, list) or not isinstance(paths, list) or not paths
                 or any(not isinstance(value, str) for value in ids + paths)
                 or paths != sorted(set(paths)) or any(path not in full for path in paths)
                 or ids != [component['id'] for component in components if component['id'] in ids]):

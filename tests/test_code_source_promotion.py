@@ -228,6 +228,26 @@ class CodeSourcePromotionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'range identity mismatch'):
             evidence.source_shard_entries(shard, payload)
 
+    def test_owner_share_can_hold_only_mechanical_paths(self):
+        fixture = self.fixture()
+        evidence = load_evidence()
+        full = {'src/feature.py': b'code\n', 'yarn.lock': b'lockfile\n'}
+        components = [{'id': 'feature', 'files': ['src/feature.py']}]
+        seats = ['sol-s1', 'sol-s2']
+        assignments = {}
+        for seat, path, ids in zip(seats, full, (['feature'], [])):
+            patch = fixture.session / f'{seat}.patch'
+            patch.write_bytes(full[path])
+            assignments[seat] = {'share_of': 'sol', 'scope': 'share', 'components': ids,
+                                 'share_paths': [path], 'patch': str(patch)}
+        manifest = {'phase': 'discovery', 'mechanical_owner': 'sol', 'paths': list(full),
+                    'semantic_paths': ['src/feature.py'], 'assignments': assignments,
+                    'shares': {'sol': {'seats': seats, 'components': ['feature']}}}
+        evidence.validate_share_assignments(manifest, full, components, None)
+        manifest['semantic_paths'].append('yarn.lock')
+        with self.assertRaisesRegex(ValueError, 'capacity share paths do not follow its components'):
+            evidence.validate_share_assignments(manifest, full, components, None)
+
     def test_missing_import_target_still_refuses_before_manifest_publication(self):
         fixture = self.fixture()
         fixture.write('Cargo.toml', '[package]\nname = "fixture_game"\nversion = "0.1.0"\n')
