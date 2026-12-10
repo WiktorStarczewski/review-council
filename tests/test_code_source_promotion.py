@@ -307,6 +307,24 @@ class CodeSourcePromotionTests(unittest.TestCase):
         self.assertEqual(historical['content_sha256'], hashlib.sha256(old.encode()).hexdigest())
         self.assertNotIn('patch_proof', historical)
 
+    def test_reused_navigation_keeps_whole_mandatory_live_target(self):
+        evidence = load_evidence()
+        snapshot = 'a' * 40
+        full_hash = 'b' * 64
+        row = {
+            'path': 'src/policy.py', 'blob_tree': snapshot, 'line_start': 1, 'line_end': 241,
+            'priority': 0, 'content_sha256': full_hash, 'reused_navigation': True,
+            'reasons': ['declaration:changed-line-anchor'], 'segments': [],
+            'patch_proof': {'patch_line_start': 6, 'patch_line_end': 246,
+                            'target': {'line_start': 1, 'line_end': 240, 'content_sha256': 'c' * 64}},
+        }
+        packet = {'shards': [], 'omitted_source_ranges': [], 'required_source_ranges': [row],
+                  'omitted': {}}
+        self.assertTrue(evidence.repository_source_read_required(packet, True, snapshot))
+        target = evidence.repository_source_target(packet, snapshot)
+        self.assertEqual((target['line_start'], target['line_end'], target['content_sha256']),
+                         (1, 241, full_hash))
+
     def test_compact_packet_binds_snapshot_ranges_and_keeps_historical_segments(self):
         evidence = load_evidence()
         sources = {'src/first.py': [b'first\n'], 'src/second.py': [b'second\n']}

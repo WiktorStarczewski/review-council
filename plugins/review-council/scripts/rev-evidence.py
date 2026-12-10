@@ -5313,7 +5313,7 @@ def repository_source_target(packet, snapshot):
         segment = row['segments'][0]
         row = dict(row, **{key: segment[key] for key in (
             'line_start', 'line_end', 'content_sha256')})
-    elif row.get('patch_proof'):
+    elif row.get('patch_proof') and not row.get('reused_navigation'):
         row = dict(row, **row['patch_proof']['target'])
     return row
 
@@ -5944,6 +5944,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
 
         for required in required_ranges:
             bind_patch_proof(required)
+        original_navigation = shards
         if reuse_patch_navigation:
             retained_shards = []
             for shard in shards:
@@ -5965,7 +5966,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         navigation_count = len(shards)
         if compact:
             extra, required_ranges = compact_source_packets(
-                snapshot, base_tree, seat, shard_limit, shards, required_ranges, source_choice)
+                snapshot, base_tree, seat, shard_limit, original_navigation, required_ranges, source_choice)
             shards.extend(extra)
         shard_rows = []
         count = len(shards)
