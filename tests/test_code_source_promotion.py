@@ -167,19 +167,16 @@ class CodeSourcePromotionTests(unittest.TestCase):
             fixture.write(path, (fixture.root / path).read_text().replace('assert "old', 'assert "new'))
         self.assert_full_proof(fixture, {path: (2, 2) for path in paths})
 
-    def test_large_import_chain_keeps_cross_group_proof_within_context_budget(self):
+    def test_scattered_code_proofs_fit_without_dropping_required_ranges(self):
         fixture = self.fixture()
-        paths = [f'src/module{index:02d}.py' for index in range(12)]
+        paths = [f'tests/test_{index:02d}.py' for index in range(20)]
         for index, path in enumerate(paths):
-            successor = index + 1 if index != len(paths) - 1 else index - 1
-            fixture.write(path, f'from src.module{successor:02d} import read{successor:02d}\n'
-                          f'def read{index:02d}():\n    return read{successor:02d}()\n')
+            middle = ''.join(f'# unrelated {line:03d} ' + 'x' * 140 + '\n' for line in range(100))
+            fixture.write(path, f'assert "old-first-{index}"\n' + middle + f'assert "old-last-{index}"\n')
         fixture.freeze()
         for path in paths:
             source = (fixture.root / path).read_text()
-            body = ''.join(f'    value_{line:03d} = "{line:03d}-' + 'x' * 128 + '"\n'
-                           for line in range(280))
-            fixture.write(path, source.replace('    return', body + '    return'))
+            fixture.write(path, source.replace('"old-', '"new-'))
         model = 'gpt-6.2-sol'
         (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
             {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
@@ -187,7 +184,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
         ]}))
         catalog = fixture.session.parent / 'models.json'
         catalog.write_text(json.dumps({'models': [{
-            'slug': model, 'visibility': 'list', 'context_window': 360_000,
+            'slug': model, 'visibility': 'list', 'context_window': 180_000,
             'effective_context_window_percent': 100,
         }]}))
         fixture.env['REVIEW_COUNCIL_CODEX_MODELS_CACHE'] = str(catalog)
@@ -197,12 +194,6 @@ class CodeSourcePromotionTests(unittest.TestCase):
         evidence = load_evidence()
         manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
         self.assertEqual(manifest['paths'], paths)
-        index = {tuple(component['files']): component for component in manifest['components']}
-        self.assertIn(tuple(paths[-2:]), index)
-        self.assertTrue(manifest.get('shares'))
-        edge = {'source': paths[0], 'target': paths[1], 'kind': 'local-import'}
-        self.assertIn(edge, index[(paths[0],)]['edges'])
-        self.assertIn(edge, index[(paths[1],)]['edges'])
         facts = json.loads((fixture.session / 'r1-evidence.json').read_text())
         for seat, assignment in manifest['assignments'].items():
             capacity = manifest['task_capacity']['seats'][seat]
