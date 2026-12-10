@@ -31,14 +31,18 @@ def safe_regular(path):
     return not path.is_symlink() and stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
 
-def private_bytes(path):
+def private_bytes(path, limit=None):
     descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
                          | getattr(os, 'O_NONBLOCK', 0))
     with os.fdopen(descriptor, 'rb') as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise ValueError('artifact is not a private regular file: ' + path.name)
-        raw = stream.read()
+        if limit is not None and before.st_size > limit:
+            raise ValueError('artifact exceeds its byte limit: ' + path.name)
+        raw = stream.read() if limit is None else stream.read(limit + 1)
+        if limit is not None and len(raw) > limit:
+            raise ValueError('artifact exceeds its byte limit: ' + path.name)
         after = os.fstat(stream.fileno())
         current = path.lstat()
         def identity(metadata):
