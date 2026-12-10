@@ -1433,16 +1433,23 @@ def enforce_claude_models(cfg, seats, excluded):
     return kept
 
 
+HTTP_STATUS_PREFIX = (
+    r"\b(?:http(?:/\d+(?:\.\d+)?)?(?:\s+(?:status|error))?|"
+    r"(?:http[_ -])?status(?:[_ -]?code)?)[\s\"':=]+"
+)
+
 AUTH_FAILURE = re.compile(
     r"not logged in|login required|please (?:log|sign) in|run codex login|to log in|"
-    r"auth(?:entication)? (?:method|required)|[^0-9]401[^0-9]|unauthori[sz]ed",
+    r"auth(?:entication)? (?:method|required)|unauthori[sz]ed|"
+    + HTTP_STATUS_PREFIX + r"401\b",
     re.IGNORECASE,
 )
 QUOTA_FAILURE = re.compile(
-    r"usage limit|rate limit|too many requests|[^0-9]429[^0-9]|quota exceeded|"
+    r"usage limit|rate limit|too many requests|quota exceeded|"
     r"resource_exhausted|capacity exhausted|credit balance|insufficient credits|"
     r"out of credits|hit your (?:[\w'-]+ ){0,3}limit|out of extra usage|"
-    r"(?:(?:opus|sonnet|weekly|session|5-hour|daily|monthly) )+limit (?:reached|exceeded)",
+    r"(?:(?:opus|sonnet|weekly|session|5-hour|daily|monthly) )+limit (?:reached|exceeded)|"
+    + HTTP_STATUS_PREFIX + r"429\b",
     re.IGNORECASE,
 )
 

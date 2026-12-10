@@ -372,6 +372,10 @@ EOF
     IFS=$'\t' read -r FINAL_TURN_CALLS FINAL_TURN_BYTES FINAL_TURN_READS <<< "$FINAL_TURN_STATS"
     if [ "$FINAL_TURN_CALLS" -ne 0 ] || [ "$FINAL_TURN_BYTES" -ne 0 ] \
         || [ "$FINAL_TURN_READS" -ne 0 ]; then
+      TURN_REFUSAL=$(stage_helper --turn-refusal "$TURN_RAW" "${REFUSAL_ARGS[@]}") || exit 1
+      if [ -n "$TURN_REFUSAL" ]; then
+        adapter_fail "final findings turn ran a command the read audit rejects ($TURN_REFUSAL)" 8
+      fi
       adapter_fail "final findings turn used repository tools"
     fi
     rc=0
