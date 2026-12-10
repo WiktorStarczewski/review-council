@@ -9189,6 +9189,12 @@ def render_seat(manifest, mh, seat, plan_source, snapshot_entries=None):
             dict(binding, head=record['head'], live_head=record['live_head'],
                  snapshot_tree=record['snapshot_tree'], prior=record['prior'], reason=record['reason']), sort_keys=True))
     print('Assigned scope: ' + assignment['scope'])
+    if manifest['phase'] != 'plan' and manifest['scope'] != '.':
+        print(
+            f"The frozen snapshot overlays only {manifest['scope']} from the reviewed checkout. "
+            'Live sibling files can differ from the snapshot or be absent. Read them only for context. '
+            'Cite the scoped cause in the frozen source. Record a defect entirely in a live sibling file in the summary.'
+        )
     print('Assigned risk bundle: ' + assignment['bundle'])
     capacity = (manifest.get('task_capacity', {}).get('seats', {}).get(seat)
                 if isinstance(manifest.get('task_capacity'), dict) else None)
