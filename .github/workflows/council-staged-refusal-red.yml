@@ -1,0 +1,34 @@
+name: Council prepared-stage rejection regression
+on:
+  push:
+    branches: [ci/council-staged-refusal-red-20261211]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2aace77e9974e8a63020d78308d7736ee7e9954b
+          persist-credentials: false
+      - name: Confirm the prepared-stage rejection loses its durable audit
+        env:
+          REVIEW_COUNCIL_HOST: codex
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 2aace77e9974e8a63020d78308d7736ee7e9954b
+          for suite in seat_codex_prepared_stage_refusal_is_a_hard_audit_failure; do
+            set +e
+            bash plugins/review-council/tests/run-tests.sh "$suite" 2>&1 | tee -a "$RUNNER_TEMP/stable-patch-red.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            test "$status" = 1
+          done
+          grep -F 'a rejected prepared stage leaves a durable audit' "$RUNNER_TEMP/stable-patch-red.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-patch-red
+          path: ${{ runner.temp }}/stable-patch-red.log
