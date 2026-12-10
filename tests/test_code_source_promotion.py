@@ -1,4 +1,5 @@
 """Full code scopes retain exact consumer and edited-assertion source proofs."""
+from collections import Counter
 import copy
 import hashlib
 import json
@@ -166,6 +167,46 @@ class CodeSourcePromotionTests(unittest.TestCase):
         for path in paths:
             fixture.write(path, (fixture.root / path).read_text().replace('assert "old', 'assert "new'))
         self.assert_full_proof(fixture, {path: (2, 2) for path in paths})
+
+    def test_oversized_import_component_keeps_full_patch_coverage(self):
+        fixture = self.fixture()
+        paths = [f'src/module{index:02d}.py' for index in range(12)]
+        for index, path in enumerate(paths):
+            successor = index + 1 if index != len(paths) - 1 else index - 1
+            fixture.write(path, f'from src.module{successor:02d} import read{successor:02d}\n'
+                          f'def read{index:02d}():\n    return read{successor:02d}()\n')
+        fixture.freeze()
+        for path in paths:
+            source = (fixture.root / path).read_text()
+            body = ''.join(f'    value_{line:03d} = "{line:03d}-' + 'x' * 128 + '"\n'
+                           for line in range(280))
+            fixture.write(path, source.replace('    return', body + '    return'))
+        model = 'gpt-6.2-sol'
+        (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
+            {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+            for seat in ('sol', 'second', 'third', 'fourth')
+        ]}))
+        catalog = fixture.session.parent / 'models.json'
+        catalog.write_text(json.dumps({'models': [{
+            'slug': model, 'visibility': 'list', 'context_window': 360_000,
+            'effective_context_window_percent': 100,
+        }]}))
+        fixture.env['REVIEW_COUNCIL_CODEX_MODELS_CACHE'] = str(catalog)
+
+        process = fixture.prepare()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        evidence = load_evidence()
+        manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
+        self.assertEqual(manifest['paths'], paths)
+        coverage = {'integration': Counter(), 'specialist': Counter()}
+        for seat, assignment in manifest['assignments'].items():
+            packet = manifest['source_context']['seats'][seat]
+            assigned = evidence.split_patch(Path(assignment['patch']).read_bytes(), paths)
+            coverage[packet['role']].update(assigned.keys())
+            capacity = manifest['task_capacity']['seats'][seat]
+            self.assertLessEqual(capacity['projected_context_tokens'], capacity['context_budget_tokens'], seat)
+        self.assertEqual(coverage['integration'], Counter(paths))
+        self.assertEqual(coverage['specialist'], Counter(paths))
 
     def test_scattered_code_proofs_fit_without_dropping_required_ranges(self):
         fixture = self.fixture()
