@@ -255,6 +255,10 @@ sys.exit(main())
     assert not matches(header + old_index + b'+new\n', header + full_index)
     binary_pointer = header + b'Binary-File-Pointer\npath example\n'
     assert not matches(binary_pointer + old_index, binary_pointer + full_index), 'binary metadata must match exactly'
+    deleted = header + b'deleted file mode 100644\n'
+    added = header + b'new file mode 120000\n'
+    assert matches(deleted + old_index + added + old_index, deleted + full_index + added + full_index), \
+        'both index headers of a type change must replay'
     write('main.py', (root / 'main.py').read_text() + '# later\n')
     run('receipt', session, '4', good=False)
     prepare('5', 'verification', *args); results('5')
@@ -3855,7 +3859,7 @@ def replacement_reproduces_a_full_owner_over_a_delta():
         for name in ('src/core.ts', 'src/other.ts'):
             write(name, (root / name).read_text().replace('1', '2', 1))
         write('tests/multi.test.ts', (root / 'tests/multi.test.ts').read_text() + '// changed\n')
-        later = prepare('2', 'verification', *assign)
+        later = legacy_prepare(session, prepare, '2', 'verification', *assign)
         owner = later['mechanical_owner']
         assert later['assignments'][owner]['scope'] == 'full', later['fallback_reason']
         assert any(a['scope'] == 'delta' for a in later['assignments'].values())
@@ -3873,6 +3877,14 @@ def replacement_reproduces_a_full_owner_over_a_delta():
         assert child['task_capacity']['seats']['opus']['mandatory_repository_reads'] == (
             later['task_capacity']['seats'][owner]['mandatory_repository_reads'])
         call('verify', session / 'r2x-evidence.manifest.json')
+        assert later['assignments']['sol']['scope'] == 'delta'
+        fail_parent_launch(session, call, '2', 'sol')
+        repair = ('2x2', 'repair', '--assignment', 'opus=' + later['assignments']['sol']['bundle'],
+                  '--parent-assignment', '2:sol')
+        legacy = legacy_prepare(session, prepare, *repair)
+        legacy_patch = (session / 'r2x2-full.patch').read_bytes()
+        assert prepare(*repair) == legacy, 're-preparing a legacy delta repair must preserve the child'
+        assert (session / 'r2x2-full.patch').read_bytes() == legacy_patch
 
 def replacement_accepts_only_durable_provider_exit_3():
     for code in ('3', '4'):
