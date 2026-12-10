@@ -1675,6 +1675,26 @@ def verification_capacity_partitions_connected_specialist():
         for row in bounded['task_capacity']['seats'].values():
             assert row['projected_context_tokens'] <= limit
         call('verify', path, env=tight)
+
+        original_roster = {row['seat']: row for row in roster['seats']}
+        for physical, logical in launch:
+            realized = module.executor_row_for_manifest(session, bounded, physical)
+            assert {key: realized.get(key) for key in ('adapter', 'model', 'effort')} == {
+                key: original_roster[logical].get(key) for key in ('adapter', 'model', 'effort')}
+        first = next(physical for physical, logical in launch if logical == specialist)
+        original = path.read_bytes()
+        for corruption in ('missing', 'paths', 'model'):
+            tampered = json.loads(original)
+            if corruption == 'missing':
+                del tampered['assignments'][first]
+            elif corruption == 'paths':
+                tampered['assignments'][first]['share_paths'].pop()
+            else:
+                tampered['assignments'][first]['model'] = 'gpt-6.2-sol'
+            path.write_bytes(module.encoded(tampered))
+            call('verify', path, good=False, env=tight)
+        path.write_bytes(original)
+
         finish('bounded')
         coverage = json.loads(call('current-coverage', session))
         assert coverage['eligible'] is True and coverage['snapshot_tree'] == whole['snapshot_tree'], coverage
