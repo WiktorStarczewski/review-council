@@ -251,6 +251,8 @@ sys.exit(main())
     assert not matches(old_index.replace(b'100644', b'100755'), full_index)
     assert not matches(b'+' + old_index, b'+' + full_index)
     assert not matches(old_index + b'+new\n', full_index)
+    binary_pointer = b'diff --git a/image b/image\nBinary-File-Pointer\npath image\n'
+    assert not matches(binary_pointer + old_index, binary_pointer + full_index), 'binary metadata must match exactly'
     write('main.py', (root / 'main.py').read_text() + '# later\n')
     run('receipt', session, '4', good=False)
     prepare('5', 'verification', *args); results('5')
@@ -3507,6 +3509,18 @@ def seat_local_recovery():
         assert ordinary_receipt['schema_version'] == 1
         assert 'selected_generations' not in ordinary_receipt and 'replacements' not in ordinary_receipt
 
+def legacy_prepare(session, prepare, *args):
+    entry = session.parent / 'legacy_prepare.py'
+    entry.write_text(f'''
+import runpy, sys
+sys.path.insert(0, {str(script.parent)!r})
+main = runpy.run_path({str(script)!r})['main']
+main.__globals__['DIFF'].remove('--full-index')
+sys.exit(main())
+''')
+    return prepare(*args, entrypoint=entry)
+
+
 def replacement_runs_on_another_seat():
     attempt = script.parent / 'lib' / 'rev-attempt.py'
     with fixture(adapter='claude') as (root, session, git, write, call, prepare, finish):
@@ -3521,7 +3535,7 @@ def replacement_runs_on_another_seat():
              'adapter': chain_identities[seat][0], 'model': chain_identities[seat][1],
              'effort': chain_identities[seat][2]} for seat in seats]}
         (session / 'roster.json').write_text(json.dumps(roster))
-        parent = prepare('4', 'risk', *assign, '--full-seat', 'sonnet')
+        parent = legacy_prepare(session, prepare, '4', 'risk', *assign, '--full-seat', 'sonnet')
         path = session / 'r4-evidence.manifest.json'
         for seat in parent['assignments']:
             (session / f'r4-{seat}.prompt.md').write_text(call('render', path, seat))
@@ -3653,7 +3667,7 @@ def explicit_same_model_retry_preserves_the_failed_assignment():
             {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol',
              'effort': 'high' if seat == 'opus' else 'xhigh'} for seat in seats]}
         (session / 'roster.json').write_text(json.dumps(roster))
-        parent = prepare()
+        parent = legacy_prepare(session, prepare)
         manifest_path = session / 'r1-evidence.manifest.json'
         prompt = session / 'r1-sol.prompt.md'
         prompt.write_text(call('render', manifest_path, 'sol'))
