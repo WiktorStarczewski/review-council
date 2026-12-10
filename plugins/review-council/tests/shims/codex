@@ -216,6 +216,19 @@ PY
         fi
         ;;
       staged-audit:findings.schema.json)
+        if [ "${SHIM_FINDINGS_UNASSIGNED_READ:-0}" = 1 ]; then
+          python3 - "$SHIM_STAGE_DIR/../r1-evidence.json" <<'PY_SHIM'
+import json
+import shlex
+import sys
+
+item = {'id': 'unassigned-read', 'type': 'command_execution',
+        'command': 'cat -- ' + shlex.quote(sys.argv[1])}
+print(json.dumps({'type': 'item.started', 'item': item}))
+print(json.dumps({'type': 'item.completed',
+                  'item': dict(item, aggregated_output='{}', exit_code=0)}))
+PY_SHIM
+        fi
         printf '%s\n' '{"summary":"checked","findings":[]}' > "$OUT"
         ;;
       staged:review-turn.schema.json)

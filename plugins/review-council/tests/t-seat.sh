@@ -1189,6 +1189,30 @@ print("bounded-read audit violations: " + ",".join(sorted({row["code"] for row i
   )
 }
 
+test_seat_codex_findings_turn_refusal_is_a_hard_audit_failure() {
+  ( local _path="$PATH"; seat_env
+    local R="$T/refused-findings-root" S="$T/refused-findings-session" target calls
+    seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
+    target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
+      "$S/r1-codex-luna.prompt.md")
+    mkdir -p "$S/calls"; : > "$S/calls.log"
+    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" SHIM_FINDINGS_UNASSIGNED_READ=1 \
+      SHIM_STAGE_DIR="$S/calls" SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "a hard violation in the findings turn rejects the seat" "$?" 2
+    assert_grep "a rejected findings turn leaves a durable audit" "$S/r1-codex-luna.read-audit.json" \
+      '"code":"unnamed-session-artifact"'
+    calls=$(wc -l < "$S/calls.log" | tr -d ' ')
+    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" SHIM_STAGE_DIR="$S/calls" \
+      SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "a rejected findings turn cannot retry the same assignment" "$?" 2
+    assert_eq "the blocked findings retry spends no provider call" \
+      "$(wc -l < "$S/calls.log" | tr -d ' ')" "$calls"
+    seat_env_reset "$_path"
+  )
+}
+
 test_seat_codex_runs_at_the_maximum_window_unless_switched_off() {
   ( local _path="$PATH"; seat_env
     local R="$T/raised-root" S="$T/raised-session" target run switch
