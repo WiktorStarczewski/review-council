@@ -107,12 +107,18 @@ def same_model_failure_binding(session, label, seat, executor, expected=None):
     attempts = attempt_module()
     stem = f'r{label}-{seat}'
     prompt = session / (stem + '.prompt.md')
-    live = (session / (stem + '.exit'), session / (stem + '.json'))
-    if expected is None or set(expected) == {path.name for path in live}:
-        if attempts.completed_launch(session, label, seat, prompt) and attempts.incomplete_proof(live[1]):
+    exit_path, result = session / (stem + '.exit'), session / (stem + '.json')
+    live = (exit_path, result, prompt)
+    if expected is not None and set(expected) == {path.name for path in live}:
+        if attempts.completed_launch(session, label, seat, prompt) and attempts.incomplete_proof(result):
             return {path.name: digest(attempts.private_bytes(path)) for path in live}
-        if expected is not None:
-            return {}
+        retirement = attempts.incomplete_proof_retirement(session, label, seat)
+        if retirement is not None and attempts.private_bytes(exit_path).strip() == b'2':
+            prompt_sha = digest(attempts.private_bytes(prompt))
+            result_sha = digest(attempts.private_bytes(result))
+            if retirement['prompt_sha256'] == prompt_sha and retirement['result_sha256'] == result_sha:
+                return {exit_path.name: digest(b'0\n'), result.name: result_sha, prompt.name: prompt_sha}
+        return {}
     paths = attempts.terminal_failure_artifacts(session, label, seat, prompt, executor)
     return {path.relative_to(session).as_posix(): digest(attempts.private_bytes(path)) for path in paths}
 

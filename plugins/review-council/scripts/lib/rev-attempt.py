@@ -194,11 +194,11 @@ def retirement_path(session: Path, panel: str, seat: str):
     return session / f'r{panel}-{seat}.incomplete-proof'
 
 
-def retired_incomplete_proof(session: Path, panel: str, seat: str) -> bool:
+def incomplete_proof_retirement(session: Path, panel: str, seat: str):
     try:
         record = json.loads(private_bytes(retirement_path(session, panel, seat)))
     except FileNotFoundError:
-        return False
+        return None
     if (not isinstance(record, dict) or type(record.get('schema_version')) is not int
             or record['schema_version'] != 1
             or record.get('panel') != panel or record.get('seat') != seat
@@ -208,7 +208,11 @@ def retired_incomplete_proof(session: Path, panel: str, seat: str) -> bool:
                    or not set(record[key]) <= set('0123456789abcdef')
                    for key in ('prompt_sha256', 'result_sha256'))):
         raise ValueError('invalid incomplete-proof retirement: ' + seat)
-    return True
+    return record
+
+
+def retired_incomplete_proof(session: Path, panel: str, seat: str) -> bool:
+    return incomplete_proof_retirement(session, panel, seat) is not None
 
 
 def remember_incomplete_proof(session: Path, panel: str, seat: str, prompt: Path):
@@ -545,7 +549,7 @@ def terminal_failure_artifacts(session, panel, seat, prompt, replacement_seat=No
     exit_path = session / (stem + '.exit')
     result = session / (stem + '.json')
     if completed_launch(session, panel, seat, prompt) and incomplete_proof(result):
-        return (exit_path, result)
+        return (exit_path, result, prompt)
     if capacity_refusal(session, panel, seat, prompt) is not None:
         return (prompt, session / (stem + '.capacity-refusal'))
     attempt = completed_attempt(session, panel, seat, prompt)
