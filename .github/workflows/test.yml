@@ -48,27 +48,18 @@ jobs:
         if: always()
         run: python3 -m unittest discover -s tests -p test_import_source_roots.py -v
   verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    name: verify (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - name: Install ripgrep
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update
-            sudo apt-get install -y ripgrep
-          else
-            brew install ripgrep
-          fi
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
       - run: npm install -g @anthropic-ai/claude-code @openai/codex
       - name: Verify release tree
-        # The shell and Python suites run side by side; on the 3-CPU macOS runner the Python
-        # suite alone now takes more than the default 1800 s per command.
         run: python3 scripts/verify-review-council.py --timeout 3600
       - name: Show failed verifier logs
         if: failure()

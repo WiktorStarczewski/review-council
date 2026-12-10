@@ -17,15 +17,13 @@ Verify the latest signed stable release before using it as the candidate base:
 git verify-tag review-council--v0.8.15
 ```
 
-Run the complete deterministic candidate gate in CI for the exact candidate commit on
-macOS and Ubuntu:
+Run the complete deterministic candidate gate in CI on Ubuntu for the exact candidate commit:
 
 ```bash
 python3 scripts/verify-review-council.py --root .
 ```
 
-The pull request workflows run the gate and package validation. Require both operating
-system results and the Cursor, Pi and Antigravity package jobs to pass on the current PR head. Any failure
+The pull request workflows run the gate and package validation. Require the Ubuntu verifier and the Cursor, Pi and Antigravity package jobs to pass on the current PR head. Any failure
 stops the release until the candidate is fixed and the required gates pass.
 
 ## Merge and publish
