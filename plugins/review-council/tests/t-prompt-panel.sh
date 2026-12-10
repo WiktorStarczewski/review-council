@@ -291,7 +291,12 @@ SH
 test_scoped_plan_cites_frozen_source_or_inline_plan() {
   ( local R="$T/scoped-plan-root" S="$T/scoped-plan-session" TSV="$T/scoped-plan.tsv"
     panel_prompt_fixture "$R" "$S" "$TSV" || return
-    printf "REV_SCOPE='a.txt'\n" >> "$S/scope.env"
+    python3 - "$S/scope.env" <<'PY_SCOPE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("REV_SCOPE='branch'", "REV_SCOPE='a.txt'"))
+PY_SCOPE
     cat > "$S/fix-plan.md" <<'PLAN'
 ## C-01 - keep the changed value visible
 Findings: F1
