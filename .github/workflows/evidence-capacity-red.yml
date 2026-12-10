@@ -1,0 +1,21 @@
+name: Evidence capacity regression
+run-name: Evidence capacity expected RED bd5a720b9b40c93d41e70fc0c2e904d1656fd57b
+on:
+  push:
+    branches: [ci/patch-backed-inactive-seat-red-20261210]
+permissions:
+  contents: read
+env:
+  REVIEW_COUNCIL_HOST: codex
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bd5a720b9b40c93d41e70fc0c2e904d1656fd57b
+      - name: Reproduce connected assignment capacity refusal
+        run: |
+          test "$(git rev-parse HEAD)" = bd5a720b9b40c93d41e70fc0c2e904d1656fd57b
+          python3 -m unittest discover -s tests -p test_code_source_promotion.py -k test_oversized_import_component_keeps_full_patch_coverage -v
