@@ -1,0 +1,35 @@
+name: Council patch replay regression
+on:
+  push:
+    branches: [ci/council-stable-patch-red-v2-20261210]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 30e2bd582e03aade99d45f076c74a3f5c6be1908
+          persist-credentials: false
+      - name: Confirm the unchanged receipt fails after Git abbreviation changes
+        env:
+          REVIEW_COUNCIL_HOST: codex
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 30e2bd582e03aade99d45f076c74a3f5c6be1908
+          for suite in evidence_contract evidence_same_model_retry evidence_hardening_replacement; do
+            set +e
+            bash plugins/review-council/tests/run-tests.sh "$suite" 2>&1 | tee -a "$RUNNER_TEMP/stable-patch-red.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            test "$status" = 1
+          done
+          grep -F 'binary metadata must match exactly' "$RUNNER_TEMP/stable-patch-red.log"
+          grep -E 'FAIL (explicit_same_model_retry_preserves_the_failed_assignment|replacement_runs_on_another_seat)' "$RUNNER_TEMP/stable-patch-red.log" | grep -F 'repair child does not match its parent assignment'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-patch-red
+          path: ${{ runner.temp }}/stable-patch-red.log
