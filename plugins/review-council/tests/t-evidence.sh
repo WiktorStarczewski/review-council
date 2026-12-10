@@ -3648,6 +3648,8 @@ def explicit_same_model_retry_preserves_the_failed_assignment():
         assert prepare('1x', 'repair', *args, '--same-model-retry') == child
         call('prepare', session, '1x2', '--phase', 'repair', *args, '--same-model-retry', good=False,
              error='same-model retry already prepared for this assignment')
+        call('prepare', session, '1x', '--phase', 'repair', '--assignment', 'terra=simplicity',
+             good=False, error='cannot overwrite an immutable same-model retry generation')
 
         for label, seat in [('1', row) for row in seats if row != 'sol'] + [('1x', 'terra')]:
             prefix = session / f'r{label}-{seat}'
@@ -3658,6 +3660,12 @@ def explicit_same_model_retry_preserves_the_failed_assignment():
             write_agent_audit(session, label, seat)
         verified = json.loads(call('verify-panel', session, '1', '--replacement', 'sol=1x'))
         assert verified['replacements'] == {'sol': '1x'}
+        failure = session / 'r1-sol.audit-invalid.json'
+        original_failure = failure.read_bytes()
+        failure.write_text('{"summary":"different failed proof","findings":[]}\n')
+        call('verify-panel', session, '1', '--replacement', 'sol=1x', good=False,
+             error='same-model retry terminal failure evidence changed')
+        failure.write_bytes(original_failure)
         call('receipt', session, '1', '--replacement', 'sol=1x')
 
 
