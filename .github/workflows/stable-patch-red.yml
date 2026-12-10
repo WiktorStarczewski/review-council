@@ -1,0 +1,32 @@
+name: Council patch replay regression
+on:
+  push:
+    branches: [ci/council-stable-patch-red-20261210]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c03a3c86415b61cf76fd66c704eb26e730565114
+          persist-credentials: false
+      - name: Confirm the unchanged receipt fails after Git abbreviation changes
+        env:
+          REVIEW_COUNCIL_HOST: codex
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c03a3c86415b61cf76fd66c704eb26e730565114
+          set +e
+          bash plugins/review-council/tests/run-tests.sh evidence_contract 2>&1 | tee "$RUNNER_TEMP/stable-patch-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 1
+          grep -E 'evidence: (delta is unsafe or incomplete|cumulative patch does not cover the actual snapshot)' "$RUNNER_TEMP/stable-patch-red.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-patch-red
+          path: ${{ runner.temp }}/stable-patch-red.log
