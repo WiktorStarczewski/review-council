@@ -185,7 +185,8 @@ class CodeSourcePromotionTests(unittest.TestCase):
         (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
             {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
             for seat in ('sol', 'second', 'third', 'fourth')
-        ]}))
+        ] + [{'seat': 'unused', 'adapter': 'claude', 'model': 'sonnet',
+              'effort': 'xhigh', 'extra': True}]}))
         catalog = fixture.session.parent / 'models.json'
         catalog.write_text(json.dumps({'models': [{
             'slug': model, 'visibility': 'list', 'context_window': 450_000,
