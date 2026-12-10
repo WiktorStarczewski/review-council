@@ -1,0 +1,23 @@
+name: Patch-backed compiler verification
+run-name: Patch-backed compiler expected GREEN 9dd38ab228d3e41595b5371ed759f8ff8e1ca683
+on:
+  push:
+    branches: [ci/patch-backed-evidence-capacity-green-20261210]
+permissions:
+  contents: read
+env:
+  REVIEW_COUNCIL_HOST: codex
+jobs:
+  green:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9dd38ab228d3e41595b5371ed759f8ff8e1ca683
+      - name: Verify compact proof and prompt behavior
+        run: |
+          test "$(git rev-parse HEAD)" = 9dd38ab228d3e41595b5371ed759f8ff8e1ca683
+          python3 -m unittest discover -s tests -p test_code_source_promotion.py -v
+          python3 -m unittest discover -s tests -p test_codex_review_prompt.py -v
+          python3 -m unittest discover -s tests -p test_codex_capacity.py -v
