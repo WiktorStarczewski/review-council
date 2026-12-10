@@ -1709,9 +1709,13 @@ def verification_capacity_partitions_connected_specialist():
             module.MANIFEST_MAX_BYTES = len(original) - 1
             compact = module.manifest_bytes(expanded)
             assert len(compact) <= module.MANIFEST_MAX_BYTES and json.loads(compact) == json.loads(original)
+            module.MANIFEST_MAX_BYTES = len(compact) - 1
+            interned = module.manifest_bytes(expanded)
+            assert len(interned) <= module.MANIFEST_MAX_BYTES
+            assert module.expand_manifest(json.loads(interned)) == expanded
         finally:
             module.MANIFEST_MAX_BYTES = old_limit
-        path.write_bytes(compact)
+        path.write_bytes(interned)
         call('verify', path, env=tight)
         path.write_bytes(original)
 
