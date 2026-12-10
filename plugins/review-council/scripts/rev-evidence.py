@@ -5955,9 +5955,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
                     if required is None or not bind_patch_proof(required):
                         kept.append(row)
                         continue
+                    required['reused_navigation'] = True
                     required_ranges.append(required)
-                    for reason in row['reasons']:
-                        omitted[reason.split(':', 1)[0]] += 1
                 if kept:
                     retained_shards.append(kept)
             shards = retained_shards
@@ -6296,7 +6295,7 @@ def validate_source_context_bytes(repo, session, manifest, entries_by_tree=None,
                 key: value for key, value in row.items()
                 if key not in ('required_payload_bytes',
                                'required_payload_predicted_visible_bytes', 'segments',
-                               'patch_proof')}
+                               'patch_proof', 'reused_navigation')}
             source_entry['content'] = ''
             payload_bytes, visible_bytes = source_payload_metrics(
                 context['snapshot_tree'], context['base_tree'], seat, 1, 1, [source_entry],
@@ -6941,13 +6940,15 @@ def validate_source_context(session, manifest, evidence):
                 key: value for key, value in row.items()
                 if key not in ('required_payload_bytes',
                                'required_payload_predicted_visible_bytes', 'segments',
-                               'patch_proof')}
+                               'patch_proof', 'reused_navigation')}
             payload_entry['content'] = ''
             payload_lines = patch_display_lines(encoded({
                 'schema_version': 1, 'snapshot_tree': context['snapshot_tree'],
                 'base_tree': context['base_tree'], 'seat': seat, 'shard_index': 1,
                 'shard_count': 1, 'entries': [payload_entry]}))
-            if (not isinstance(row, dict) or set(row) - {'patch_proof'} != range_keys
+            if (not isinstance(row, dict) or set(row) - {'patch_proof', 'reused_navigation'} != range_keys
+                    or ('reused_navigation' in row and (row['reused_navigation'] is not True
+                        or not reuse_patch_navigation or 'patch_proof' not in row))
                     or not within(row.get('path'), manifest['scope'])
                     or type(row.get('line_start')) is not int or type(row.get('line_end')) is not int
                     or row['line_start'] < 1 or row['line_end'] < row['line_start']
@@ -7033,7 +7034,7 @@ def validate_source_context(session, manifest, evidence):
                 raise ValueError('incomplete required source segments: ' + seat)
             seen_ranges.setdefault((seat, row['path'], row['blob_tree']), []).append(
                 (row['line_start'], row['line_end']))
-        represented_omissions = [*required, *omitted_ranges]
+        represented_omissions = [row for row in required if not row.get('reused_navigation')] + omitted_ranges
         required_counts = Counter(
             reason.split(':', 1)[0] for row in represented_omissions for reason in row['reasons'])
         if any(required_counts[key] > omitted[key] for key in SOURCE_CONTEXT_REASONS):
@@ -8561,22 +8562,27 @@ def prepare(args):
                     try:
                         return _prepare_locked(args, session, compact=True)
                     except ContextCapacityError as error:
-                        codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
-                                       and all(seat['adapter'] == 'codex' for seat in
-                                               read_json(session / 'roster.json')['seats']))
+                        previous_error = error
                         if error.repack:
                             PREPARE_PROGRESS['refusals'] = None
                             prepare_stage('compact source proof repartition')
                             try:
                                 return _prepare_locked(args, session, compact=True, group_shares=False)
-                            except ContextCapacityError:
-                                if not codex_panel:
-                                    raise
-                        elif not codex_panel:
-                            raise
+                            except ContextCapacityError as repartition_error:
+                                previous_error = repartition_error
+                        roster = read_json(session / 'roster.json')['seats']
+                        codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
+                                       and all(seat['adapter'] == 'codex' for seat in roster if not seat.get('extra')))
+                        if not codex_panel:
+                            raise previous_error from None
+                        previous_refusals = PREPARE_PROGRESS['refusals']
                         PREPARE_PROGRESS['refusals'] = None
                         prepare_stage('patch-backed source navigation retry')
-                        return _prepare_locked(args, session, compact=True, reuse_patch_navigation=True)
+                        try:
+                            return _prepare_locked(args, session, compact=True, reuse_patch_navigation=True)
+                        except ContextCapacityError:
+                            PREPARE_PROGRESS['refusals'] = previous_refusals
+                            raise previous_error from None
     finally:
         PREPARE_PROGRESS['active'] = False
 

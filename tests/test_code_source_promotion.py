@@ -185,7 +185,8 @@ class CodeSourcePromotionTests(unittest.TestCase):
         (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
             {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
             for seat in ('sol', 'second', 'third', 'fourth')
-        ]}))
+        ] + [{'seat': 'unused', 'adapter': 'claude', 'model': 'sonnet',
+              'effort': 'xhigh', 'extra': True}]}))
         catalog = fixture.session.parent / 'models.json'
         catalog.write_text(json.dumps({'models': [{
             'slug': model, 'visibility': 'list', 'context_window': 450_000,
@@ -287,6 +288,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
         self.assertEqual({row['blob_tree'] for row in literal_shard_ranges(ordinary)}, {base, snapshot})
         reused = plan(reuse_patch_navigation=True)
         self.assertTrue(reused['patch_backed_navigation_reused'])
+        self.assertFalse(reused['seats'][seat]['source_read_required'])
         patch_rows = reused['seats'][seat]['required_source_ranges']
         self.assertEqual(len(patch_rows), 1)
         current = patch_rows[0]
