@@ -9546,7 +9546,7 @@ def render(args):
 def render_panel(args):
     """Render every seat from one manifest read; validate-prompt binds the embedded hash."""
     raw = Path(args.manifest).read_bytes()
-    manifest = json.loads(raw)
+    manifest = expand_manifest(json.loads(raw))
     mh = digest(raw)
     output = Path(args.output_dir)
     if output.is_symlink() or not output.is_dir():

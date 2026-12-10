@@ -1717,6 +1717,10 @@ def verification_capacity_partitions_connected_specialist():
             module.MANIFEST_MAX_BYTES = old_limit
         path.write_bytes(interned)
         call('verify', path, env=tight)
+        fragments = session / 'interned-fragments'
+        fragments.mkdir()
+        call('render-panel', path, *scopes, '--phase', 'verification', '--output-dir', fragments, env=tight)
+        assert {fragment.name for fragment in fragments.iterdir()} == set(scopes)
         path.write_bytes(original)
 
         original_roster = {row['seat']: row for row in roster['seats']}
