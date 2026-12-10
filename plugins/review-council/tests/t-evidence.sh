@@ -1601,6 +1601,84 @@ def verification_delta_capacity_retries_cumulative_shares():
         assert coverage['eligible'] is True and coverage['snapshot_tree'] == delta['snapshot_tree'], coverage
         assert all(path.read_bytes() == raw for path, raw in historical.items() if path != head)
 
+def verification_capacity_partitions_connected_specialist():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        model = 'gpt-6-luna'
+        roster_path = session / 'roster.json'
+        roster = json.loads(roster_path.read_text())
+        for seat in roster['seats']:
+            seat.update(model=model, effort='xhigh')
+        roster_path.write_text(json.dumps(roster))
+        paths = [f'node_{index:02d}.py' for index in range(12)]
+        connected = set(paths[:8])
+        for index, path in enumerate(paths):
+            imported = f'from node_{index - 1:02d} import rule_{index - 1:02d}\n\n' if 0 < index < 8 else ''
+            body = ''.join(f'    value_{line:03d} = "{index:02d}-{line:03d}-' + 'x' * 70 + '"\n'
+                           for line in range(330))
+            result = f'rule_{index - 1:02d}()' if imported else 'value_000'
+            write(path, imported + f'def rule_{index:02d}():\n' + body + f'    return {result}\n')
+        (session / 'files.txt').write_text('\n'.join(['main.py', *paths]) + '\n')
+        (session / 'untracked.txt').write_text('\n'.join(paths) + '\n')
+
+        def capacity(name, window):
+            cache = session.parent / name
+            cache.write_text(json.dumps({'client_version': '0.0.0-test', 'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': window,
+                'effective_context_window_percent': 100}]}))
+            return {'REVIEW_COUNCIL_CODEX_MODELS_CACHE': str(cache),
+                    'REVIEW_COUNCIL_HOST': 'codex'}
+
+        roomy = capacity('roomy.json', 100_000_000)
+        whole = prepare('whole', 'verification', *assign, env=roomy)
+        component = next(c for c in whole['components'] if set(c['files']) == connected)
+        [specialist] = component['specialists']
+        assignment = whole['assignments'][specialist]
+        assert assignment['scope'] == 'semantic' and assignment['components'] == [component['id']]
+        owner = whole['mechanical_owner']
+        patch_floor = module.context_budget.projected_context_tokens(
+            module.patch_read_sizes(assignment, whole['patch_sets'][assignment['patch_set']]), [], [],
+            headroom=False)
+        limit = patch_floor * 4 // 5
+        tight = capacity('tight.json', -(-limit * 100 // 55))
+
+        bounded = prepare('bounded', 'verification', *assign, env=tight)
+        path = session / 'rbounded-evidence.manifest.json'
+        assert call('same-source', session / 'rwhole-evidence.manifest.json', path).strip() == whole['snapshot_tree']
+        assert bounded['components'] == whole['components']
+        assert bounded['source_context']['enabled'] is True
+        launch = [row.split('\t') for row in call('seats', path).splitlines()]
+        assert {logical for _, logical in launch} == set(seats)
+        scopes = bounded['assignments']
+        assert set(scopes) == {physical for physical, _ in launch}
+
+        def packet_paths(physical):
+            packet = bounded['source_context']['seats'][physical]
+            rows = [row for shard in packet['shards'] for row in shard['ranges']]
+            rows += packet['required_source_ranges']
+            return {row['path'] for row in rows if row['blob_tree'] == bounded['snapshot_tree']}
+
+        for logical, expected_paths in ((specialist, connected), (owner, set(whole['paths']))):
+            parts = [physical for physical, original in launch if original == logical]
+            assert len(parts) >= 2
+            assert all(scopes[physical]['bundle'] == whole['assignments'][logical]['bundle']
+                       and scopes[physical]['model'] == model for physical in parts)
+            primary = [item for physical in parts for item in scopes[physical]['share_paths']]
+            assert set(primary) == expected_paths and len(primary) == len(expected_paths)
+            assigned_paths = {physical: set(scopes[physical]['share_paths']) for physical in parts}
+            crossing = [edge for edge in component['edges'] if {edge['source'], edge['target']} <= connected
+                        and not any({edge['source'], edge['target']} <= files for files in assigned_paths.values())]
+            assert crossing, assigned_paths
+            for edge in crossing:
+                assert any({edge['source'], edge['target']} <= assigned_paths[physical] | packet_paths(physical)
+                           for physical in parts), (logical, edge)
+
+        for row in bounded['task_capacity']['seats'].values():
+            assert row['projected_context_tokens'] <= limit
+        call('verify', path, env=tight)
+        finish('bounded')
+        coverage = json.loads(call('current-coverage', session))
+        assert coverage['eligible'] is True and coverage['snapshot_tree'] == whole['snapshot_tree'], coverage
+
 def verification_delta_retains_restored_path_source_context():
     verification_source_context_change('restored')
 
@@ -5569,6 +5647,7 @@ cases = (
     source_context_inputs_batches_uncached_blobs, source_context_memo_validation_guards,
     source_context_memo_reuses_shared_predecessor_reconstruction,
     cumulative_verification_routing, verification_delta_capacity_retries_cumulative_shares,
+    verification_capacity_partitions_connected_specialist,
     verification_delta_retains_restored_path_source_context,
     verification_delta_source_context_controls, verification_nested_restoration_retains_instruction_context,
     verification_nested_restoration_refuses_unusable_instruction_budget, coverage_head_publication_is_monotonic,
@@ -5647,7 +5726,8 @@ groups = {
         source_context_inputs_batches_uncached_blobs, source_context_memo_validation_guards,
         source_context_memo_reuses_shared_predecessor_reconstruction,
     ),
-    'verification_capacity': (verification_delta_capacity_retries_cumulative_shares,),
+    'verification_capacity': (verification_delta_capacity_retries_cumulative_shares,
+                              verification_capacity_partitions_connected_specialist),
     'routing': (
         cumulative_verification_routing, verification_delta_retains_restored_path_source_context,
         verification_delta_source_context_controls, verification_nested_restoration_retains_instruction_context,
