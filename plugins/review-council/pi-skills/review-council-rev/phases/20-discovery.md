@@ -420,6 +420,8 @@ Choose `<N>x` for the first child and unique suffixes such as `<N>x2` and `<N>x3
 
 `python3 "$PLUGIN/scripts/rev-evidence.py" prepare "$S" "$CHILD_LABEL" --phase repair --assignment "$EXECUTOR=$PARENT_BUNDLE" --parent-assignment "$PARENT_LABEL:$FAILED_SEAT"`
 
+When the user explicitly asks to retry an original failed assignment with the same model, use a distinct seat from the frozen roster with the same adapter, exact model and effort, and add `--same-model-retry` to the child preparation command. The child uses a fresh label and preserves the original terminal failure artifacts by hash. One such retry is allowed per original assignment. Keep valid siblings and all audit requirements.
+
 Preparation rejects an ineligible executor, a parent without a terminal failure, or a duplicate child label. It permits multiple attempts for one original failed assignment, each with a distinct label bound to its immediately failed parent and linked back through the replacement chain. Render the child with the per-seat form above and record `"$PLUGIN/scripts/rev-state.sh" "$S" phase=repair "round=$CHILD_LABEL" "seats=[\"$EXECUTOR\"]"` before launch. Before sealing, add one `REPLACEMENT_ARGS+=(--replacement "$ROOT_SEAT=$TERMINAL_CHILD_LABEL")` mapping for each replaced root assignment. Select only its terminal valid child, never an intermediate failed child. Discovery follows the same rule. Children preserve a full, semantic, or share assignment; delta and closure replacements retain full scope. If no eligible seat remains or the configured chain is exhausted without a valid result, finish that missing assignment yourself in this session.
 
 After every assigned seat has a valid result, seal an SDK numeric panel only after
