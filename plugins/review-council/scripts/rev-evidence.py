@@ -113,7 +113,7 @@ def same_model_failure_binding(session, label, seat, executor, expected=None):
         if attempts.completed_launch(session, label, seat, prompt) and attempts.incomplete_proof(result):
             return {path.name: digest(attempts.private_bytes(path)) for path in live}
         retirement = attempts.incomplete_proof_retirement(session, label, seat)
-        if retirement is not None and attempts.private_bytes(exit_path).strip() == b'2':
+        if retirement is not None:
             prompt_sha = digest(attempts.private_bytes(prompt))
             result_sha = digest(attempts.private_bytes(result))
             if retirement['prompt_sha256'] == prompt_sha and retirement['result_sha256'] == result_sha:
