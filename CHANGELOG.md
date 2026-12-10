@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.10
+
+- Fit oversized review assignments by packing exact source proofs into bounded packets while retaining every required range and the existing context limits.
+- Keep original dependency groups and historical source proofs intact when spreading full-state verification across multiple assignments.
+
 ## 0.10.9
 
 - Preserve pending reviewers when quota fallback replaces one seat.
