@@ -1,0 +1,34 @@
+name: Council bounded navigation regression
+on:
+  push:
+    branches: [ci/council-navigation-pointer-red-20261211]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 50a3e08e906deab3d091c63e249b9f06ee16c560
+          persist-credentials: false
+      - name: Confirm the reviewer navigation advertises an unassigned artifact
+        env:
+          REVIEW_COUNCIL_HOST: codex
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 50a3e08e906deab3d091c63e249b9f06ee16c560
+          for suite in evidence_hardening_structure; do
+            set +e
+            bash plugins/review-council/tests/run-tests.sh "$suite" 2>&1 | tee -a "$RUNNER_TEMP/stable-patch-red.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            test "$status" = 1
+          done
+          grep -F 'review navigation must not direct seats to the unassigned facts JSON' "$RUNNER_TEMP/stable-patch-red.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-patch-red
+          path: ${{ runner.temp }}/stable-patch-red.log
