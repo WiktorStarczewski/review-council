@@ -3693,6 +3693,24 @@ def same_model_retry_preserves_an_incomplete_proof_during_retirement():
         }))
         assert prepare('1x', 'repair', *args) == child
         call('verify', session / 'r1x-evidence.manifest.json')
+        refusal = reserve_launch(session, '1', 'sol', prompt)
+        assert refusal.returncode == 2 and 'INCOMPLETE PROOF' in refusal.stderr
+        (session / 'r1-sol.exit').write_text('2\n')
+        assert prepare('1x', 'repair', *args) == child
+        call('verify', session / 'r1x-evidence.manifest.json')
+
+        prepare('2')
+        retired_prompt = session / 'r2-sol.prompt.md'
+        retired_prompt.write_text(call('render', session / 'r2-evidence.manifest.json', 'sol'))
+        (session / 'r2-sol.exit').write_text('0\n')
+        (session / 'r2-sol.json').write_bytes(raw)
+        refusal = reserve_launch(session, '2', 'sol', retired_prompt)
+        assert refusal.returncode == 2 and 'INCOMPLETE PROOF' in refusal.stderr
+        archived = prepare('2x', 'repair', '--assignment', 'terra=simplicity',
+                           '--parent-assignment', '2:sol', '--same-model-retry')
+        assert set(archived['parent_assignment']['terminal_failure']) == {'r2-sol.incomplete-proof'}
+        (session / 'r2-sol.exit').write_text('2\n')
+        call('verify', session / 'r2x-evidence.manifest.json')
 
 
 def same_model_retry_rejects_changed_effort():
