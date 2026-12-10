@@ -1,0 +1,31 @@
+name: Scoped citation regression
+on:
+  push:
+    branches: [ci/council-scoped-code-citations-red-20261210]
+permissions:
+  contents: read
+jobs:
+  expected-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0efd15579ca1dc2c8d722d2958808efe3a4dae5f
+          persist-credentials: false
+      - name: Verify the scoped prompt fails the citation assertions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 0efd15579ca1dc2c8d722d2958808efe3a4dae5f
+          set +e
+          bash plugins/review-council/tests/run-tests.sh scoped_code_prompts_cite_frozen_source 2>&1 | tee "$RUNNER_TEMP/scoped-citation-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" = 1
+          grep -F 'discovery limits findings to the frozen code scope' "$RUNNER_TEMP/scoped-citation-red.log"
+          grep -F 'verification limits findings to the frozen code scope' "$RUNNER_TEMP/scoped-citation-red.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scoped-citation-red
+          path: ${{ runner.temp }}/scoped-citation-red.log
