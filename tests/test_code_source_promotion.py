@@ -2,6 +2,7 @@
 from collections import Counter
 import copy
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -243,6 +244,70 @@ class CodeSourcePromotionTests(unittest.TestCase):
             packet = manifest['source_context']['seats'][seat]
             residual, _ = evidence.code_proof_obligations(assignment, manifest['components'], facts, packet)
             self.assertEqual(residual, [], seat)
+
+    def test_patch_backed_navigation_keeps_equal_coordinate_historical_bytes(self):
+        fixture = self.fixture()
+        path = 'src/policy.py'
+        old = 'def policy():\n    return "old"\n'
+        new = 'def policy():\n    return "new"\n'
+        fixture.write(path, old)
+        fixture.freeze()
+        fixture.write(path, new)
+        evidence = load_evidence()
+        repository = evidence.Repository(fixture.session)
+        base = repository.tree(fixture.base)
+        snapshot, unsafe = repository.snapshot()
+        self.assertEqual(unsafe, [])
+        patches, hunks, _, _ = repository.changes(base, snapshot)
+        patch = dict(patches)[path]
+        facts = {
+            'hunks': hunks,
+            'symbols': [
+                {'name': 'policy', 'path': path, 'line': 1, 'line_end': 2, 'blob_tree': tree}
+                for tree in (snapshot, base)
+            ],
+            'call_sites': [],
+            'related_tests': [],
+            'gates': [],
+        }
+        seat = fixture.seat
+        components = evidence.components_for({path: patch}, [], {seat: 'simplicity'}, seat)
+        assignment = {seat: {'adapter': 'codex', 'full_state': True,
+                             'components': [components[0]['id']]}}
+        inputs = evidence.source_context_inputs(repository, snapshot, base, facts, components)
+
+        def plan(**options):
+            return evidence.plan_source_context(
+                snapshot, base, facts, components, assignment, seat, 'r1', inputs,
+                patch_bodies={seat: patch}, compact=True, **options)
+
+        def literal_shard_ranges(context):
+            return [row for shard in context['seats'][seat]['shards'] for row in shard['ranges']]
+
+        ordinary = plan()
+        self.assertEqual({row['blob_tree'] for row in literal_shard_ranges(ordinary)}, {base, snapshot})
+        options = ({'reuse_patch_navigation': True}
+                   if 'reuse_patch_navigation' in inspect.signature(evidence.plan_source_context).parameters
+                   else {})
+        reused = plan(**options)
+        self.assertTrue(reused.get('patch_backed_navigation_reused'))
+        patch_rows = reused['seats'][seat]['required_source_ranges']
+        self.assertEqual(len(patch_rows), 1)
+        current = patch_rows[0]
+        self.assertEqual((current['path'], current['blob_tree'], current['line_start'], current['line_end']),
+                         (path, snapshot, 1, 2))
+        self.assertEqual(current['content_sha256'], hashlib.sha256(new.encode()).hexdigest())
+        self.assertEqual(current['segments'], [])
+        span = evidence.patch_proof_span(evidence.patch_new_side_index(patch), current,
+                                        evidence.split_lf_lines(new.encode()))
+        self.assertEqual(span, (current['patch_proof']['patch_line_start'],
+                                current['patch_proof']['patch_line_end']))
+
+        historical, = literal_shard_ranges(reused)
+        self.assertEqual((historical['path'], historical['blob_tree'],
+                          historical['line_start'], historical['line_end']), (path, base, 1, 2))
+        self.assertEqual(historical['content_sha256'], hashlib.sha256(old.encode()).hexdigest())
+        self.assertNotIn('patch_proof', historical)
 
     def test_compact_packet_binds_snapshot_ranges_and_keeps_historical_segments(self):
         evidence = load_evidence()
