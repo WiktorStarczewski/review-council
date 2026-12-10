@@ -33,13 +33,25 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
         return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE).decode().strip()
     def write(path, data):
         p = root / path; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(data)
-    def run(*args, good=True):
+    def run(*args, good=True, legacy=False):
         env = dict(os.environ, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1')
-        p = subprocess.run([sys.executable, script, *map(str, args)], capture_output=True, text=True, env=env)
+        wrapper = '''
+import runpy, sys
+from pathlib import Path
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+main = runpy.run_path(sys.argv[0])['main']
+flags = main.__globals__['DIFF']
+if '--full-index' in flags:
+    flags.remove('--full-index')
+sys.exit(main())
+'''
+        runner = [sys.executable, '-c', wrapper, script] if legacy else [sys.executable, script]
+        p = subprocess.run([*runner, *map(str, args)], capture_output=True, text=True, env=env)
         assert (p.returncode == 0) == good, (args, p.returncode, p.stdout, p.stderr)
         return p.stdout
-    def prepare(label, phase='discovery', *extra):
-        run('prepare', session, label, '--phase', phase, *extra)
+    def prepare(label, phase='discovery', *extra, legacy=False):
+        run('prepare', session, label, '--phase', phase, *extra, legacy=legacy)
         return json.loads((session / f'r{label}-evidence.manifest.json').read_text())
     def agent_audit(label, seat, manifest):
         assignment = manifest['assignments'][seat]
@@ -139,6 +151,7 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
                 for p in (root / '.git').rglob('*') if p.is_file()}
     git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid')
     git('config', 'commit.gpgsign', 'false')
+    git('config', 'core.abbrev', '7')
     write('main.py', 'def calculate():\n    return 1\n' + '\n' * 15 + 'def stable():\n    return 1\n')
     write('deleted.py', 'gone\n'); write('package-lock.json', '{}\n')
     write('replaced.txt', 'old file\n')
@@ -207,7 +220,7 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
     prepare('3'); results('3'); run('receipt', session, '3')
     oldfacts = json.loads((session / 'r3-evidence.json').read_text())
     write('main.py', (root / 'main.py').read_text().replace('return 3', 'return 4', 1))
-    delta = prepare('4', 'verification', *args)
+    delta = prepare('4', 'verification', *args, legacy=True)
     assert delta['assignments']['sonnet']['scope'] == 'full'
     assert delta['assignments']['sol']['scope'] == 'delta', delta['fallback_reason']
     patch = (session / 'r4-delta.patch').read_text()
@@ -224,7 +237,28 @@ with tempfile.TemporaryDirectory(prefix='evidence-test-') as tmp:
         run('receipt', session, '4', good=False); assert (session / 'coverage-head.json').read_bytes() == head
         p.write_bytes(saved)
     run('receipt', session, '4'); receipt = (session / 'r4-coverage.receipt.json').read_bytes()
+    assert re.search(r'^index [0-9a-f]{7}\.\.[0-9a-f]{7}(?: [0-9]{6})?$', patch, re.M)
+    git('config', 'core.abbrev', '15')
     run('receipt', session, '4'); assert (session / 'r4-coverage.receipt.json').read_bytes() == receipt
+    assert (session / 'r4-delta.patch').read_text() == patch
+    assert re.search(r'^index [0-9a-f]{40}\.\.[0-9a-f]{40}(?: [0-9]{6})?$', full, re.M)
+    def matches(recorded, canonical):
+        return module.patch_matches(recorded, [('example', canonical)])
+    header = b'diff --git a/example b/example\n'
+    old_index = b'index abcdef0..1234567 100644\n'
+    full_index = b'index ' + b'abcdef0' + b'0' * 33 + b'..1234567' + b'0' * 33 + b' 100644\n'
+    assert matches(header + old_index, header + full_index)
+    assert not matches(header + old_index.replace(b'abcdef0', b'abcdef1'), header + full_index)
+    assert not matches(header + old_index.replace(b'1234567', b'1234568'), header + full_index)
+    assert not matches(header + old_index.replace(b'100644', b'100755'), header + full_index)
+    assert not matches(header + b'+' + old_index, header + b'+' + full_index)
+    assert not matches(header + old_index + b'+new\n', header + full_index)
+    binary_pointer = header + b'Binary-File-Pointer\npath example\n'
+    assert not matches(binary_pointer + old_index, binary_pointer + full_index), 'binary metadata must match exactly'
+    deleted = header + b'deleted file mode 100644\n'
+    added = header + b'new file mode 120000\n'
+    assert matches(deleted + old_index + added + old_index, deleted + full_index + added + full_index), \
+        'both index headers of a type change must replay'
     write('main.py', (root / 'main.py').read_text() + '# later\n')
     run('receipt', session, '4', good=False)
     prepare('5', 'verification', *args); results('5')
@@ -3481,6 +3515,18 @@ def seat_local_recovery():
         assert ordinary_receipt['schema_version'] == 1
         assert 'selected_generations' not in ordinary_receipt and 'replacements' not in ordinary_receipt
 
+def legacy_prepare(session, prepare, *args):
+    entry = session.parent / 'legacy_prepare.py'
+    entry.write_text(f'''
+import runpy, sys
+sys.path.insert(0, {str(script.parent)!r})
+main = runpy.run_path({str(script)!r})['main']
+main.__globals__['DIFF'].remove('--full-index')
+sys.exit(main())
+''')
+    return prepare(*args, entrypoint=entry)
+
+
 def replacement_runs_on_another_seat():
     attempt = script.parent / 'lib' / 'rev-attempt.py'
     with fixture(adapter='claude') as (root, session, git, write, call, prepare, finish):
@@ -3495,7 +3541,7 @@ def replacement_runs_on_another_seat():
              'adapter': chain_identities[seat][0], 'model': chain_identities[seat][1],
              'effort': chain_identities[seat][2]} for seat in seats]}
         (session / 'roster.json').write_text(json.dumps(roster))
-        parent = prepare('4', 'risk', *assign, '--full-seat', 'sonnet')
+        parent = legacy_prepare(session, prepare, '4', 'risk', *assign, '--full-seat', 'sonnet')
         path = session / 'r4-evidence.manifest.json'
         for seat in parent['assignments']:
             (session / f'r4-{seat}.prompt.md').write_text(call('render', path, seat))
@@ -3627,7 +3673,7 @@ def explicit_same_model_retry_preserves_the_failed_assignment():
             {'seat': seat, 'extra': False, 'adapter': 'codex', 'model': 'gpt-6.2-sol',
              'effort': 'high' if seat == 'opus' else 'xhigh'} for seat in seats]}
         (session / 'roster.json').write_text(json.dumps(roster))
-        parent = prepare()
+        parent = legacy_prepare(session, prepare)
         manifest_path = session / 'r1-evidence.manifest.json'
         prompt = session / 'r1-sol.prompt.md'
         prompt.write_text(call('render', manifest_path, 'sol'))
@@ -3813,7 +3859,7 @@ def replacement_reproduces_a_full_owner_over_a_delta():
         for name in ('src/core.ts', 'src/other.ts'):
             write(name, (root / name).read_text().replace('1', '2', 1))
         write('tests/multi.test.ts', (root / 'tests/multi.test.ts').read_text() + '// changed\n')
-        later = prepare('2', 'verification', *assign)
+        later = legacy_prepare(session, prepare, '2', 'verification', *assign)
         owner = later['mechanical_owner']
         assert later['assignments'][owner]['scope'] == 'full', later['fallback_reason']
         assert any(a['scope'] == 'delta' for a in later['assignments'].values())
@@ -3831,6 +3877,14 @@ def replacement_reproduces_a_full_owner_over_a_delta():
         assert child['task_capacity']['seats']['opus']['mandatory_repository_reads'] == (
             later['task_capacity']['seats'][owner]['mandatory_repository_reads'])
         call('verify', session / 'r2x-evidence.manifest.json')
+        assert later['assignments']['sol']['scope'] == 'delta'
+        fail_parent_launch(session, call, '2', 'sol')
+        repair = ('2x2', 'repair', '--assignment', 'opus=' + later['assignments']['sol']['bundle'],
+                  '--parent-assignment', '2:sol')
+        legacy = legacy_prepare(session, prepare, *repair)
+        legacy_patch = (session / 'r2x2-full.patch').read_bytes()
+        assert prepare(*repair) == legacy, 're-preparing a legacy delta repair must preserve the child'
+        assert (session / 'r2x2-full.patch').read_bytes() == legacy_patch
 
 def replacement_accepts_only_durable_provider_exit_3():
     for code in ('3', '4'):

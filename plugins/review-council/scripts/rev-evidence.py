@@ -86,7 +86,10 @@ AGY_NAVIGATION_TOTAL_LIMIT = 8 * 1024
 SAFE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
 DIFF = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames',
         '--no-indent-heuristic', '--diff-algorithm=myers', '--no-color',
-        '--unified=3', '--binary', '--src-prefix=a/', '--dst-prefix=b/']
+        '--unified=3', '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/']
+PATCH_INDEX_HEADER = re.compile(
+    rb'(diff --git [^\n]+\n(?:(?:old mode|new mode|new file mode|deleted file mode) [0-7]{6}\n)*)'
+    rb'index ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})( [0-7]{6})?\n')
 OVERSIZED_BLOB = object()
 OBJECT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 OBJECT_QUERIES = {}
@@ -1438,12 +1441,14 @@ def diff_quote(path):
     return ('"' + ''.join(escapes.get(n, chr(n) if 32 <= n < 127 else '\\%03o' % n) for n in raw) + '"').encode()
 
 
+def git_patch_blocks(patch):
+    return (block for block in re.split(rb'(?m)(?=^diff --git )', patch) if block)
+
+
 def split_patch(patch, paths):
     headers = {b'diff --git ' + diff_quote('a/' + p) + b' ' + diff_quote('b/' + p): p for p in paths}
     result = {}
-    for block in re.split(rb'(?m)(?=^diff --git )', patch):
-        if not block:
-            continue
+    for block in git_patch_blocks(patch):
         header = block.split(b'\n', 1)[0]
         if header not in headers:
             raise ValueError('patch contains an unknown or out-of-scope path')
@@ -1452,6 +1457,31 @@ def split_patch(patch, paths):
     if set(result) != set(paths):
         raise ValueError('patch path inventory is incomplete')
     return result
+
+
+def patch_matches(recorded, patches):
+    """Replay older patch headers against full Git object IDs without changing their bytes."""
+    offset = 0
+    for _, patch in patches:
+        if recorded.startswith(patch, offset):
+            offset += len(patch)
+            continue
+        if patch.partition(b'\n')[2].startswith(b'Binary-File-Pointer\n'):
+            return False
+        for block in git_patch_blocks(patch):
+            if recorded.startswith(block, offset):
+                offset += len(block)
+                continue
+            full = PATCH_INDEX_HEADER.match(block)
+            old = PATCH_INDEX_HEADER.match(recorded, offset)
+            if (not full or not old or full[1] != old[1] or full[4] != old[4]
+                    or not full[2].startswith(old[2]) or not full[3].startswith(old[3])):
+                return False
+            body = block[full.end():]
+            if not recorded.startswith(body, old.end()):
+                return False
+            offset = old.end() + len(body)
+    return offset == len(recorded)
 
 
 def object_query(args):
@@ -7717,8 +7747,8 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
                 raise ValueError('invalid delta predecessor: ' + str(prior['reason']))
             changes, delta_hunks, categories, unsafe = repo.changes(previous['snapshot_tree'], manifest['snapshot_tree'])
             canonical_delta = delta_hunks, categories
-            actual = b''.join(patch for name, patch in changes if categories[name] == 'semantic')
-            if unsafe or delta != actual:
+            actual = [(name, patch) for name, patch in changes if categories[name] == 'semantic']
+            if unsafe or not patch_matches(delta, actual):
                 raise ValueError('delta is unsafe or incomplete')
             chosen = {row['seat']: assigned[row['seat']] for row in roster['seats']
                       if row['seat'] in assigned and not row.get('share_of')}
@@ -7745,9 +7775,8 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
                     raise ValueError('invalid plan predecessor: ' + str(prior['reason']))
                 changes, _, categories, unsafe = repo.changes(
                     previous['snapshot_tree'], manifest['snapshot_tree'])
-                actual = b''.join(patch for name, patch in changes
-                                  if categories[name] == 'semantic')
-                if actual != (session / f'{prefix}-delta.patch').read_bytes():
+                actual = [(name, patch) for name, patch in changes if categories[name] == 'semantic']
+                if not patch_matches((session / f'{prefix}-delta.patch').read_bytes(), actual):
                     raise ValueError('plan predecessor delta changed')
                 if receipt_mode and unsafe:
                     raise ValueError('receipt-relative plan delta is unsafe or opaque')
@@ -7803,7 +7832,7 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
             raise ValueError('manifest base does not match pinned review base')
         patches, hunks, categories, _ = repo.changes(manifest['base_tree'], current)
         canonical_changes = hunks, categories
-        if (b''.join(p for _, p in patches) != (session / f'{prefix}-full.patch').read_bytes()
+        if (not patch_matches((session / f'{prefix}-full.patch').read_bytes(), patches)
                 or sorted(categories) != manifest['paths'] or hunks != evidence.get('hunks')
                 or sorted(p for p in categories if categories[p] == 'semantic') != manifest['semantic_paths']):
             raise ValueError('cumulative patch does not cover the actual snapshot')
@@ -8726,6 +8755,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
                     or prior.get('replacement_executor') != replacement_executor
                     or list(prior.get('assignments') or {}) != [executor]):
                 raise ValueError('replacement label is already bound to another parent assignment')
+            validated_manifest(existing)
+            discard_prepare_diagnostic(session, args.label)
+            print(existing)
+            return
         roster_seat = parent_executor
         if roster_seat is None:
             raise ValueError('parent assignment seat is absent from roster')
@@ -8771,6 +8804,13 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
         unknown_ref = True
     prepare_stage('changes')
     patches, hunks, categories, opaque = repo.changes(base_tree, snapshot)
+    if mirror is not None:
+        parent_patch = f"r{parent_manifest['label']}-full.patch"
+        frozen_patch = (session / parent_patch).read_bytes()
+        if (digest(frozen_patch) != parent_manifest['artifacts'][parent_patch]['sha256']
+                or not patch_matches(frozen_patch, patches)):
+            raise ValueError('repair patch does not match its frozen parent')
+        patches = list(split_patch(frozen_patch, categories).items())
     prepare_stage('facts')
     data = facts(repo, snapshot, hunks, categories, base_tree)
     deps_view = dependency_view(repo, session, snapshot)
