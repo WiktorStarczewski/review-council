@@ -1723,6 +1723,20 @@ def verification_capacity_partitions_connected_specialist():
         assert {fragment.name for fragment in fragments.iterdir()} == set(scopes)
         path.write_bytes(original)
 
+        facts_path = session / 'rbounded-evidence.json'
+        frozen_facts = facts_path.read_bytes()
+        forged = json.loads(frozen_facts)
+        forged['dependencies'].append({'source': 'test_cross.py', 'target': 'node_03.py', 'kind': 'local-import'})
+        facts_path.write_bytes(module.encoded(forged))
+        try:
+            module.validate_source_context_snapshot(module.Repository(session), session, expanded)
+        except ValueError as error:
+            assert 'partition dependencies do not match the frozen snapshot' in str(error), error
+        else:
+            raise AssertionError('partition accepted a base-only dependency forged as current')
+        finally:
+            facts_path.write_bytes(frozen_facts)
+
         original_roster = {row['seat']: row for row in roster['seats']}
         for physical, logical in launch:
             realized = module.executor_row_for_manifest(session, bounded, physical)
