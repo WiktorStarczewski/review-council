@@ -1441,12 +1441,14 @@ def diff_quote(path):
     return ('"' + ''.join(escapes.get(n, chr(n) if 32 <= n < 127 else '\\%03o' % n) for n in raw) + '"').encode()
 
 
+def git_patch_blocks(patch):
+    return (block for block in re.split(rb'(?m)(?=^diff --git )', patch) if block)
+
+
 def split_patch(patch, paths):
     headers = {b'diff --git ' + diff_quote('a/' + p) + b' ' + diff_quote('b/' + p): p for p in paths}
     result = {}
-    for block in re.split(rb'(?m)(?=^diff --git )', patch):
-        if not block:
-            continue
+    for block in git_patch_blocks(patch):
         header = block.split(b'\n', 1)[0]
         if header not in headers:
             raise ValueError('patch contains an unknown or out-of-scope path')
@@ -1460,19 +1462,25 @@ def split_patch(patch, paths):
 def patch_matches(recorded, patches):
     """Replay older patch headers against full Git object IDs without changing their bytes."""
     offset = 0
-    for _, block in patches:
-        if recorded.startswith(block, offset):
-            offset += len(block)
+    for _, patch in patches:
+        if recorded.startswith(patch, offset):
+            offset += len(patch)
             continue
-        full = PATCH_INDEX_HEADER.match(block)
-        old = PATCH_INDEX_HEADER.match(recorded, offset)
-        if (not full or not old or full[1] != old[1] or full[4] != old[4]
-                or not full[2].startswith(old[2]) or not full[3].startswith(old[3])):
+        if patch.partition(b'\n')[2].startswith(b'Binary-File-Pointer\n'):
             return False
-        body = block[full.end():]
-        if not recorded.startswith(body, old.end()):
-            return False
-        offset = old.end() + len(body)
+        for block in git_patch_blocks(patch):
+            if recorded.startswith(block, offset):
+                offset += len(block)
+                continue
+            full = PATCH_INDEX_HEADER.match(block)
+            old = PATCH_INDEX_HEADER.match(recorded, offset)
+            if (not full or not old or full[1] != old[1] or full[4] != old[4]
+                    or not full[2].startswith(old[2]) or not full[3].startswith(old[3])):
+                return False
+            body = block[full.end():]
+            if not recorded.startswith(body, old.end()):
+                return False
+            offset = old.end() + len(body)
     return offset == len(recorded)
 
 
@@ -8747,6 +8755,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
                     or prior.get('replacement_executor') != replacement_executor
                     or list(prior.get('assignments') or {}) != [executor]):
                 raise ValueError('replacement label is already bound to another parent assignment')
+            validated_manifest(existing)
+            discard_prepare_diagnostic(session, args.label)
+            print(existing)
+            return
         roster_seat = parent_executor
         if roster_seat is None:
             raise ValueError('parent assignment seat is absent from roster')
