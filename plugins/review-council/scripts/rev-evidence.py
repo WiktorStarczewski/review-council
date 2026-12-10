@@ -490,14 +490,21 @@ def digest(data):
 
 
 SOURCE_CONTEXT_WIRE_VERSION = 4
+SOURCE_CONTEXT_HASH_WIRE_VERSION = 5
+SOURCE_HASH_FIELDS = ('blob_mode', 'blob_oid', 'blob_tree', 'hunk_binding_sha256')
 
 
-def wire_source_context(context):
+def wire_source_context(context, *, intern_hashes=False):
     """The stored form of a source context: each seat lists its distinct component id sets once
     and every range row names one by index, so the id lists are not repeated per row."""
+    identities = {}
+
     def swap(row, sets):
         row = dict(row)
         row['component_set'] = sets.setdefault(tuple(row.pop('component_ids')), len(sets))
+        if intern_hashes:
+            identity = tuple(row.pop(field) for field in SOURCE_HASH_FIELDS)
+            row['source_identity'] = identities.setdefault(identity, len(identities))
         return row
 
     seats = {}
@@ -510,15 +517,30 @@ def wire_source_context(context):
                             for shard in packet['shards']]
         stored['component_sets'] = [list(ids) for ids in sets]
         seats[seat] = stored
+    if intern_hashes:
+        return dict(context, schema_version=SOURCE_CONTEXT_HASH_WIRE_VERSION, seats=seats,
+                    source_identities=[list(identity) for identity in identities])
     return dict(context, schema_version=SOURCE_CONTEXT_WIRE_VERSION, seats=seats)
 
 
 def expand_source_context(context):
     """Inverse of wire_source_context. A schema 3 context already carries its component_ids."""
-    if not isinstance(context, dict) or context.get('schema_version') != SOURCE_CONTEXT_WIRE_VERSION:
+    if not isinstance(context, dict) or context.get('schema_version') not in (
+            SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION):
         return context
     if not isinstance(context.get('seats'), dict):
         raise ValueError('invalid source context seats')
+    interned = context['schema_version'] == SOURCE_CONTEXT_HASH_WIRE_VERSION
+    identities = context.get('source_identities')
+    if not interned and 'source_identities' in context:
+        raise ValueError('unexpected source context identity table')
+    if interned and (not isinstance(identities, list) or any(
+            not isinstance(row, list) or len(row) != len(SOURCE_HASH_FIELDS)
+            or row[0] not in ('100644', '100755')
+            or any(not isinstance(value, str) or not OBJECT_ID.fullmatch(value) for value in row[1:3])
+            or not isinstance(row[3], str) or not re.fullmatch('[0-9a-f]{64}', row[3])
+            for row in identities)):
+        raise ValueError('invalid source context identity table')
 
     def swap(row, sets, seat):
         index = row.get('component_set') if isinstance(row, dict) else None
@@ -527,6 +549,12 @@ def expand_source_context(context):
         row = dict(row)
         del row['component_set']
         row['component_ids'] = list(sets[index])
+        if interned:
+            identity = row.pop('source_identity', None)
+            if type(identity) is not int or not 0 <= identity < len(identities) or any(
+                    field in row for field in SOURCE_HASH_FIELDS):
+                raise ValueError('invalid source context range identity: ' + seat)
+            row.update(zip(SOURCE_HASH_FIELDS, identities[identity]))
         return row
 
     seats = {}
@@ -547,7 +575,8 @@ def expand_source_context(context):
         expanded['shards'] = [dict(shard, ranges=[swap(row, sets, seat) for row in shard['ranges']])
                               for shard in packet['shards']]
         seats[seat] = expanded
-    return dict(context, schema_version=3, seats=seats)
+    expanded = {key: value for key, value in context.items() if key != 'source_identities'}
+    return dict(expanded, schema_version=3, seats=seats)
 
 
 def expand_manifest(manifest):
@@ -572,6 +601,9 @@ def manifest_bytes(manifest):
     raw = encoded(stored)
     if len(raw) > MANIFEST_MAX_BYTES and manifest.get('partitioned_shares'):
         raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
+        if len(raw) > MANIFEST_MAX_BYTES:
+            stored['source_context'] = wire_source_context(manifest['source_context'], intern_hashes=True)
+            raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
     if len(raw) > MANIFEST_MAX_BYTES:
         largest = ', '.join(f'{name} ({size} bytes)' for name, size in manifest_contributors(stored))
         raise ValueError(f'evidence manifest is {len(raw)} bytes, over the {MANIFEST_MAX_BYTES} '
@@ -4823,7 +4855,7 @@ def bisect_capacity_paths(paths, components, patches):
     return result
 
 
-def partition_interfaces(primary, logical_paths, components):
+def partition_interfaces(primary, logical_paths, components, historical=None):
     """For each owned component, bind opposite endpoints of every dependency across this cut."""
     primary = set(primary)
     outside = set(logical_paths) - primary
@@ -4833,7 +4865,7 @@ def partition_interfaces(primary, logical_paths, components):
         if not owned:
             continue
         peers = set()
-        for edge in component['edges']:
+        for edge in component['edges'] if historical is None else historical:
             if edge['source'] in owned and edge['target'] in outside:
                 peers.add(edge['target'])
             if edge['target'] in owned and edge['source'] in outside:
@@ -4841,6 +4873,36 @@ def partition_interfaces(primary, logical_paths, components):
         if peers:
             interfaces[component['id']] = sorted(peers)
     return interfaces
+
+
+def historical_partition_edges(repo, base_tree, paths, current_edges):
+    """Find base-only imports between changed paths that can be divided across proof runs."""
+    entries = repo.entries(base_tree)
+    selected = {path: entries[path] for path in paths if path in entries and is_source_file(path)
+                and entries[path][0] in ('100644', '100755')}
+    existing = {(edge['source'], edge['target']) for edge in current_edges
+                if edge['kind'] in ('local-import', 'ambiguous-import')}
+    configs = source_base_urls(repo, entries)
+    cache = {}
+    removed = set()
+    for path, raw in repo.iter_blobs(selected):
+        if raw is OVERSIZED_BLOB or b'\0' in raw:
+            raise ValueError('historical partition dependency cannot be represented: ' + path)
+        try:
+            lines = split_lf_text(raw.decode('utf-8'))
+        except UnicodeDecodeError as error:
+            raise ValueError('historical partition dependency cannot be represented: ' + path) from error
+        if Path(path).suffix.lower() == '.rs':
+            targets = {target for binding in rust_import_bindings(path, lines, entries, repo)
+                       for target in binding['candidate_targets']}
+        else:
+            applicable, _ = (source_configs_for_path(path, configs, entries, repo, cache)
+                             if is_ts_js_path(path) else ([], False))
+            targets = {target for ref in import_references(path, lines)
+                       for target in resolve_import_candidates(path, ref, entries, applicable)}
+        removed.update((path, target) for target in targets if target in selected and target != path
+                       and (path, target) not in existing)
+    return [{'source': source, 'target': target} for source, target in sorted(removed)]
 
 
 def plan_cluster_assignments(chosen, owner, clusters):
@@ -5096,10 +5158,12 @@ def source_components_for_assignment(assignment, components):
         return result
     primary = set(assignment['share_paths'])
     interfaces = assignment.get('partition_interfaces', {})
+    historical = assignment.get('historical_partition_interfaces', {})
     for index, component in enumerate(result):
         files = set(component['files'])
         peers = interfaces.get(component['id'], [])
-        if files <= primary and not peers:
+        old_peers = historical.get(component['id'], [])
+        if files <= primary and not peers and not old_peers:
             continue
         owned = files & primary
         boundary = (set(component['boundary']) if files <= primary else
@@ -5107,7 +5171,7 @@ def source_components_for_assignment(assignment, components):
                              if edge['source'] in owned or edge['target'] in owned
                              for key in ('source', 'target')})
         result[index] = dict(component, files=sorted(owned), boundary=sorted(boundary),
-                             partition_peers=peers)
+                             partition_peers=peers, historical_partition_peers=old_peers)
     return result
 
 
@@ -5611,6 +5675,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         return generated_caller_cache[path]
 
     source_choice_cache = {}
+    interface_reason = 'declaration:partition-interface'
+    mandatory_reasons = {'declaration:code-proof', interface_reason}
     def source_choice(path, preferred_tree=None):
         cache_key = (path, preferred_tree)
         if cache_key in source_choice_cache:
@@ -5726,8 +5792,14 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             for peer in component.get('partition_peers', []):
                 symbols = symbols_by_path.get(peer) or [{'line': 1, 'line_end': 16}]
                 for symbol in symbols:
-                    add('declaration', 'declaration:partition-interface', peer,
+                    add('declaration', interface_reason, peer,
                         symbol['line'], symbol['line_end'], [component], symbol.get('blob_tree'))
+            for peer in component.get('historical_partition_peers', []):
+                symbols = [symbol for symbol in symbols_by_path.get(peer, [])
+                           if symbol.get('blob_tree') == base_tree] or [{'line': 1, 'line_end': 16}]
+                for symbol in symbols:
+                    add('declaration', interface_reason, peer, symbol['line'], symbol['line_end'],
+                        [component], base_tree)
             tests = [tests_by_path[path] for path in component['boundary'] if path in tests_by_path]
             if tests:
                 test = tests[0]
@@ -5804,6 +5876,9 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         for row in candidates:
             source_key = (row['path'], row['preferred_tree'])
             source = source_rows.get(source_key)
+            is_interface = row['reason'] == interface_reason
+            if is_interface and (not source or (row['preferred_tree'] and source[2] != row['preferred_tree'])):
+                raise ValueError('required partition interface cannot be represented: ' + row['path'])
             if not source:
                 if source_key in nontext_paths:
                     continue
@@ -5814,6 +5889,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             entry, lines, blob_tree = source
             start = max(1, row['line_start']); end = min(len(lines), max(start, row['line_end']))
             if not lines or start > len(lines):
+                if is_interface:
+                    raise ValueError('required partition interface has no exact source lines: ' + row['path'])
                 continue
             prepared.append(dict(
                 {key: value for key, value in row.items() if key != 'preferred_tree'},
@@ -5964,8 +6041,9 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
                     # A minified or generated line cannot become a bounded segment.
                     # Dropping that range keeps the rest of the code panel launchable.
                     # Plan sites stay a hard refusal: their windows are still mandatory.
-                    if (plan_clusters is not None
-                            or 'declaration:code-proof' in row['reasons']
+                    if interface_reason in row['reasons']:
+                        raise ValueError('required partition interface cannot be represented: ' + row['path']) from error
+                    if (plan_clusters is not None or mandatory_reasons.intersection(row['reasons'])
                             or str(error) != 'required source line exceeds visible segment limit'):
                         raise
                 else:
@@ -6007,7 +6085,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
             if plan_clusters is None:
                 promoted_indices = {
                     index for index, row in enumerate(omitted_source_ranges)
-                    if {'declaration:code-proof', 'declaration:partition-interface'}.intersection(row['reasons'])}
+                    if mandatory_reasons.intersection(row['reasons'])}
             else:
                 promoted_indices = set(grouped_plan_source_promotions(
                     assignment, plan_clusters, delivered, omitted_source_ranges,
@@ -6593,7 +6671,7 @@ def replacement_assignment_matches(binding, parent, child):
     if binding.get('mirrors_parent') is True and parent['scope'] in MIRRORED_SCOPES:
         return all(child.get(key) == parent.get(key) for key in (
             'scope', 'full_state', 'components', 'patch_sha256', 'patch_bytes', 'patch_lines',
-            'share_of', 'share_paths', 'partition_interfaces'))
+            'share_of', 'share_paths', 'partition_interfaces', 'historical_partition_interfaces'))
     return child['scope'] == 'full'
 
 
@@ -6628,12 +6706,22 @@ def validate_share_assignments(manifest, full, components, mirror):
             and verification_specialist_mode(assigned, owner) == 'delta'):
         raise ValueError('capacity shares do not apply to delta verification')
     partitioned = manifest.get('partitioned_shares', False)
+    history = manifest.get('partition_history')
+    semantic_paths = set(manifest['semantic_paths'])
+    if partitioned and (not isinstance(history, list) or any(
+            not isinstance(edge, dict) or set(edge) != {'source', 'target'}
+            or edge['source'] not in semantic_paths or edge['target'] not in semantic_paths
+            or edge['source'] == edge['target'] for edge in history)):
+        raise ValueError('invalid historical partition dependencies')
     for logical, record in shares.items():
         relevant = [c for c in components if logical == owner or logical in c['specialists']]
         if record['components'] != [c['id'] for c in relevant]:
             raise ValueError('capacity shares do not cover their logical components: ' + logical)
         expected = (set(full) if logical == owner else
                     {path for component in relevant for path in component['files']})
+        if logical == owner and semantic_paths != {
+                path for component in relevant for path in component['files']}:
+            raise ValueError('capacity share paths do not follow its components: ' + logical)
         bundle = assigned[record['seats'][0]].get('bundle')
         claimed = set()
         for seat in record['seats']:
@@ -6651,7 +6739,10 @@ def validate_share_assignments(manifest, full, components, mirror):
             if (partitioned and assignment.get('partition_interfaces')
                     != partition_interfaces(paths, expected, relevant)):
                 raise ValueError('capacity share dependency interfaces do not match its cut: ' + seat)
-            if not partitioned and 'partition_interfaces' in assignment:
+            if (partitioned and assignment.get('historical_partition_interfaces')
+                    != partition_interfaces(paths, expected, relevant, history)):
+                raise ValueError('capacity share historical interfaces do not match its cut: ' + seat)
+            if not partitioned and ({'partition_interfaces', 'historical_partition_interfaces'} & assignment.keys()):
                 raise ValueError('capacity share dependency interfaces require path partitions: ' + seat)
             if Path(assignment['patch']).read_bytes() != b''.join(full[path] for path in paths):
                 raise ValueError('capacity share patch coverage mismatch: ' + seat)
@@ -7589,7 +7680,7 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
         mode = assignment['scope']
         if (not SAFE_NAME.fullmatch(seat) or mode not in ('full', 'semantic', 'delta', 'closure', 'share')
                 or ('share_of' in assignment) is not (mode == 'share')
-                or ('partition_interfaces' in assignment and mode != 'share')):
+                or (mode != 'share' and {'partition_interfaces', 'historical_partition_interfaces'} & assignment.keys())):
             raise ValueError('invalid assignment')
         suffix = ('full' if mode == 'full' else
                   'plan-closure' if mode == 'closure' and 'plan_clusters' not in assignment else seat)
@@ -7828,6 +7919,11 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
     if manifest['word_counts'] != words or any(type(n) is not int for n in manifest['word_counts'].values()):
         raise ValueError('manifest word counts mismatch')
     validate_components(session, manifest, evidence)
+    if manifest.get('partitioned_shares') and not offline:
+        history = historical_partition_edges(Repository(session), manifest['base_tree'],
+                                             manifest['semantic_paths'], evidence['dependencies'])
+        if manifest['partition_history'] != history:
+            raise ValueError('historical partition dependencies do not match the frozen base')
     validate_source_context(session, manifest, evidence)
     canonical_delta = None
     verification_mode = (verification_specialist_mode(assigned, owner)
@@ -9119,8 +9215,9 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             scopes[seat].update(cursor_sdk_identity(roster_seat))
         if mode == 'share':
             scopes[seat].update(share_of=parent['share_of'], share_paths=parent['share_paths'])
-            if 'partition_interfaces' in parent:
-                scopes[seat]['partition_interfaces'] = parent['partition_interfaces']
+            for field in ('partition_interfaces', 'historical_partition_interfaces'):
+                if field in parent:
+                    scopes[seat][field] = parent[field]
         if mirror is not None and not replacement_assignment_matches(
                 parent_assignment, mirror['assignment'], scopes[seat]):
             raise ValueError('repair child does not match its parent assignment')
@@ -9178,6 +9275,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
     shares = {}
     share_budgets = {}
     partitioned_shares = False
+    partition_history = None
     logical_scopes = {seat: assignment.copy() for seat, assignment in scopes.items()}
     logical_bodies = patch_bodies.copy()
     logical_patch_artifacts = specialist_artifacts.copy()
@@ -9207,8 +9305,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             if partitioned_shares:
                 logical_paths = {path for part in parts for path in part['paths']}
                 for index, part in enumerate(parts, 1):
-                    scopes[f'{logical}-s{index}']['partition_interfaces'] = partition_interfaces(
-                        part['paths'], logical_paths, components)
+                    alias = scopes[f'{logical}-s{index}']
+                    alias['partition_interfaces'] = partition_interfaces(part['paths'], logical_paths, components)
+                    alias['historical_partition_interfaces'] = partition_interfaces(
+                        part['paths'], logical_paths, components, partition_history)
             patch_bodies.update(bodies)
             specialist_artifacts.update(artifacts)
         patch_sets, patch_chunk_artifacts = patch_sets_for(scopes, patch_bodies, prefix, chunk_mode)
@@ -9286,6 +9386,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         if not overflows or not split_overflows(overflows):
             break
         partitioned_shares = True
+        if partition_history is None:
+            partition_history = historical_partition_edges(repo, base_tree, data['semantic_paths'], data['dependencies'])
         prepare_stage('partitioned verification capacity retry')
         install_shares()
     capacity_failures = task_capacity_errors(task_capacity)
@@ -9377,6 +9479,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             for logical, parts in shares.items()}
     if partitioned_shares:
         manifest['partitioned_shares'] = True
+        manifest['partition_history'] = partition_history
     if progress is not None:
         manifest['pr_progress'] = {'artifact': prefix + '-pr-progress.json',
                                    'sha256': digest(encoded(progress))}
