@@ -523,34 +523,60 @@ def valid_quota_disabled_escalation(session: Path, panel: str, seat: str, prompt
 def terminal_failure(session: Path, panel: str, seat: str, prompt: Path,
                      replacement_seat: str | None = None) -> bool:
     """The assignment failed for good under a recorded audit, provider, or retry outcome."""
-    if (semantic_rejection(session, panel, seat) is not None
-            or latched(session, panel, seat) or ended_by_incomplete_proof(session, panel, seat, prompt)
-            or capacity_refusal(session, panel, seat, prompt) is not None):
-        return True
+    return bool(terminal_failure_artifacts(session, panel, seat, prompt, replacement_seat))
+
+
+def terminal_failure_artifacts(session, panel, seat, prompt, replacement_seat=None):
+    stem = f'r{panel}-{seat}'
+    if semantic_rejection(session, panel, seat) is not None:
+        return (semantic_rejection_path(session, panel, seat),)
+    invalid = session / (stem + '.audit-invalid.json')
+    if safe_regular(invalid) and invalid.stat().st_size > 0:
+        return (invalid,)
+    audit = session / (stem + '.read-audit.json')
+    if hard_audit_failure(audit):
+        return (audit,)
+    if retired_incomplete_proof(session, panel, seat):
+        return (retirement_path(session, panel, seat),)
+    exit_path = session / (stem + '.exit')
+    result = session / (stem + '.json')
+    if completed_launch(session, panel, seat, prompt) and incomplete_proof(result):
+        return (exit_path, result)
+    if capacity_refusal(session, panel, seat, prompt) is not None:
+        return (prompt, session / (stem + '.capacity-refusal'))
     attempt = completed_attempt(session, panel, seat, prompt)
     if attempt is not None:
+        paths = (prompt, exit_path, attempt['path'])
         if attempt['exit'] in PROVIDER_FAILURE_EXITS:
-            return True
+            return paths
         if quota_disabled_attempt_outcome(attempt):
-            return (replacement_seat is not None
-                    and valid_quota_disabled_escalation(
-                        session, panel, seat, prompt, attempt, replacement_seat))
+            if replacement_seat is not None and valid_quota_disabled_escalation(
+                    session, panel, seat, prompt, attempt, replacement_seat):
+                return (*paths, quota_disabled_escalation_path(session, panel, seat))
+            return ()
         if attempt['exit'] in PROVIDER_CANCELLATION_EXITS:
             if provider_cancellation(session, panel, seat, attempt):
-                return True
+                record, record_pathname = recovery_record(session, panel, seat)
+                if record is None:
+                    return ()
+                trigger = record['trigger_seat']
+                trigger_prompt = session / f'r{panel}-{trigger}.prompt.md'
+                trigger_attempt, _ = record_path(session, panel, trigger, trigger_prompt)
+                return (*paths, record_pathname, session / (stem + '.started'), trigger_prompt,
+                        trigger_attempt, session / f'r{panel}-{trigger}.exit')
         if attempt['record'].get('launches') == [2, 130]:
-            return True
-    exit_path = session / f'r{panel}-{seat}.exit'
+            return paths
     try:
         path, _ = record_path(session, panel, seat, prompt)
         current = json.loads(private_bytes(path)) if safe_regular(path) else None
         launches = current.get('launches') if isinstance(current, dict) else None
         final = private_bytes(exit_path).strip().decode('ascii')
     except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-        return False
-    return (isinstance(launches, list) and len(launches) >= 2
-            and all(str(code) in TERMINAL_EXITS for code in launches[-2:])
-            and final in TERMINAL_EXITS)
+        return ()
+    if (isinstance(launches, list) and len(launches) >= 2
+            and all(str(code) in TERMINAL_EXITS for code in launches[-2:]) and final in TERMINAL_EXITS):
+        return (prompt, exit_path, path)
+    return ()
 
 
 def record_provider_cancellation(session: Path, panel: str, trigger_seat: str,
