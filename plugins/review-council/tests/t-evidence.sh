@@ -1713,14 +1713,36 @@ def verification_capacity_partitions_connected_specialist():
             interned = module.manifest_bytes(expanded)
             assert len(interned) <= module.MANIFEST_MAX_BYTES
             assert module.expand_manifest(json.loads(interned)) == expanded
+            module.MANIFEST_MAX_BYTES = len(interned) - 1
+            try:
+                packed = module.manifest_bytes(expanded)
+            except ValueError as error:
+                raise AssertionError('repeated source paths should fit the existing manifest limit') from error
+            assert len(packed) <= module.MANIFEST_MAX_BYTES
         finally:
             module.MANIFEST_MAX_BYTES = old_limit
-        path.write_bytes(interned)
+        wire = json.loads(packed)
+        assert wire['source_context']['schema_version'] == 6
+        assert module.expand_manifest(wire) == expanded
+        packet = next(packet for packet in wire['source_context']['seats'].values()
+                      if packet['omitted_source_ranges'])
+        row = packet['omitted_source_ranges'][0]
+        for invalid in (True, -1, len(wire['source_context']['source_paths']), 'main.py'):
+            row['path'] = invalid
+            try:
+                module.expand_manifest(wire)
+            except ValueError as error:
+                assert 'source context range path' in str(error), error
+            else:
+                raise AssertionError('invalid interned source path was accepted')
+        path.write_bytes(packed)
         call('verify', path, env=tight)
         fragments = session / 'interned-fragments'
         fragments.mkdir()
         call('render-panel', path, *scopes, '--phase', 'verification', '--output-dir', fragments, env=tight)
         assert {fragment.name for fragment in fragments.iterdir()} == set(scopes)
+        manifest_hash = hashlib.sha256(packed).hexdigest()
+        assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir())
         path.write_bytes(original)
 
         facts_path = session / 'rbounded-evidence.json'
