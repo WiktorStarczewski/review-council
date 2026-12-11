@@ -21,5 +21,7 @@ jobs:
           python3 -m unittest discover -s tests -p test_code_source_promotion.py -v
       - name: Validate evidence prompt contracts
         run: bash plugins/review-council/tests/run-tests.sh prompt_evidence_contract
-      - name: Validate panel prompts
-        run: bash plugins/review-council/tests/run-tests.sh prompt_panel
+      - name: Validate semantic verification scope and panel rendering
+        run: |
+          bash plugins/review-council/tests/run-tests.sh panel_verification_prompts_carry_sibling_site_check
+          bash plugins/review-council/tests/run-tests.sh panel_render_matches_per_seat_and_validates_manifest_once
