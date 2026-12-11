@@ -1,0 +1,30 @@
+name: Claude billing classification proof
+on:
+  push:
+    branches: [ci/council-claude-billing-green-v2-20261211]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 70bcf1f2844f070f1d49da96591fdcb9683ac884
+          persist-credentials: false
+      - name: Verify the exact source
+        run: test "$(git rev-parse HEAD)" = "70bcf1f2844f070f1d49da96591fdcb9683ac884"
+      - name: Run terminal subscription regressions
+        env:
+          EXPECT: green
+        run: |
+          set -uo pipefail
+          result=0
+          bash plugins/review-council/tests/run-tests.sh stops_after_terminal_subscription_billing_error > "$RUNNER_TEMP/claude-billing.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/claude-billing.log"
+          if [ "$EXPECT" = red ]; then
+            test "$result" -eq 1 &&               grep -F 'FAIL billing terminal result classification' "$RUNNER_TEMP/claude-billing.log" &&               grep -F 'FAIL billing provider launch count' "$RUNNER_TEMP/claude-billing.log" &&               test "$(grep -c '  FAIL ' "$RUNNER_TEMP/claude-billing.log")" -eq 2
+          else
+            test "$result" -eq 0 &&               grep -F 'ok   billing terminal result classification' "$RUNNER_TEMP/claude-billing.log" &&               grep -F 'ok   billing provider launch count' "$RUNNER_TEMP/claude-billing.log"
+          fi
