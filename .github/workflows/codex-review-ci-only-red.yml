@@ -1,0 +1,19 @@
+name: Codex review CI evidence expected failure
+on:
+  push:
+    branches: [ci/council-codex-review-ci-only-red-20261211]
+permissions:
+  contents: read
+jobs:
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 53d9afc0047176549180988076d89c6c016a6f6e
+          persist-credentials: false
+      - name: Verify test-only revision
+        run: test "$(git rev-parse HEAD)" = "53d9afc0047176549180988076d89c6c016a6f6e"
+      - name: Reproduce local command advice during audited review
+        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_review_turn_rule_uses_ci_for_runtime_checks -v
