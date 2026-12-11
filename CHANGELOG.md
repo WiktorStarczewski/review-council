@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.1
+
+- Use the failed panel’s frozen executor and read limits when replacing a reviewer.
+- Restrict prepared Codex turns on macOS to the assigned evidence files by excluding shared scratch paths.
+
 ## 0.11.0
 
 - Ground review findings in reachable behavior, concrete maintenance costs, and the smallest complete fix.

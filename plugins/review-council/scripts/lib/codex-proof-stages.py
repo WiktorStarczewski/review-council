@@ -955,8 +955,12 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
     path.write_text(stage_prompt_text(index + 1, total, stage['kind'],
                                       [read['command'] for read in remaining], repair),
                     encoding='utf-8')
-    paths = [':minimal'] + [read['path'] for read in remaining]
-    entries = ','.join(f'{json.dumps(name, ensure_ascii=False)}="read"' for name in dict.fromkeys(paths))
+    grants = {':minimal': 'read', **dict.fromkeys((read['path'] for read in remaining), 'read')}
+    if sys.platform == 'darwin':
+        # Codex's macOS defaults allow shared scratch access, including sibling proof files.
+        grants.update({':slash_tmp': 'deny', '/private/var/tmp': 'deny'})
+    entries = ','.join(f'{json.dumps(name, ensure_ascii=False)}="{access}"'
+                       for name, access in grants.items())
     path.with_suffix('.filesystem').write_text('{' + entries + '}', encoding='utf-8')
     state['pending'] = {'stage': index, 'reads': remaining}
     write_json(state_path, state)

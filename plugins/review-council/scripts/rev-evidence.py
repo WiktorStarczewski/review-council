@@ -43,7 +43,8 @@ from roster import (codex_catalog, codex_catalog_path, cursor_sdk_identity,
                     validate_cursor_sdk_qualification)
 from workhorse import (AGY_CHAIN as WORKHORSE_AGY_CHAIN, CHAIN as WORKHORSE_CHAIN,
                        ORDER as WORKHORSE_ORDER, SEAT, escalation_row,
-                       overlay_roster, plan_seat, roster_family, select_codex_family, share_row)
+                       overlay_roster, plan_seat, replacement_executor_row, roster_family,
+                       select_codex_family, share_row)
 import context_budget
 import repo_instructions
 
@@ -287,38 +288,6 @@ def with_workhorse(session, roster, seats_in_play):
     if any(isinstance(name, str) and name.startswith('escalate-') for name in names):
         roster = overlay_roster(roster, escalation_row(session), names)
     return roster
-
-
-def replacement_executor_row(manifest):
-    row = manifest.get('replacement_executor')
-    if row is None:
-        return None
-    required = {'seat', 'family', 'adapter', 'model', 'effort', 'extra'}
-    assignments = manifest.get('assignments')
-    if (manifest.get('phase') != 'repair' or not isinstance(row, dict)
-            or set(row) != required or not isinstance(assignments, dict)
-            or len(assignments) != 1):
-        raise ValueError('invalid replacement executor')
-    seat = next(iter(assignments))
-    assignment = assignments[seat]
-    family = row.get('family')
-    model = row.get('model')
-    effort = row.get('effort')
-    agy_host = os.environ.get('REVIEW_COUNCIL_HOST') == 'agy'
-    allowed_chain = WORKHORSE_AGY_CHAIN if agy_host else WORKHORSE_CHAIN
-    allowed_adapters = ('codex', 'claude', 'agy') if agy_host else ('codex', 'claude')
-    if (row.get('seat') != seat
-            or family is not None and family not in allowed_chain
-            or not isinstance(row.get('adapter'), str)
-            or (model is not None and (not isinstance(model, str) or not model))
-            or (effort is not None and (not isinstance(effort, str) or not effort))
-            or (family is not None and (model is None or effort is None))
-            or row.get('extra') is not False or not isinstance(assignment, dict)
-            or assignment.get('adapter') != row.get('adapter')
-            or row.get('adapter') not in allowed_adapters
-            or roster_family(row) != family):
-        raise ValueError('replacement executor does not match its assignment')
-    return dict(row)
 
 
 def replacement_executor_metadata(row):

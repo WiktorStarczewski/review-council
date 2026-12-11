@@ -354,7 +354,10 @@ for index, names in enumerate(expected, 1):
     assert 'default_permissions="council-proof"' in args, (index, 'unrestricted prepared proof turn')
     profile = next(arg for arg in args if arg.startswith('permissions.council-proof.filesystem='))
     expected_entries = {':minimal': 'read', **dict.fromkeys(wanted, 'read')}
-    fields = '{' + ','.join(json.dumps(key) + '="read"' for key in expected_entries) + '}'
+    if sys.platform == 'darwin':
+        expected_entries.update({':slash_tmp': 'deny', '/private/var/tmp': 'deny'})
+    fields = '{' + ','.join(json.dumps(key) + '=' + json.dumps(access)
+                            for key, access in expected_entries.items()) + '}'
     assert profile.split('=', 1)[1] == fields, (index, 'proof turn can read other artifacts')
     assert 'permissions.council-proof.network.enabled=false' in args, args
     assert 'approval_policy="never"' in args, args
