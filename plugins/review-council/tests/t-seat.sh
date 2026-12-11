@@ -597,7 +597,7 @@ def refused(command):
     except guard.Blocked:
         return True
     return False
-names = re.fullmatch(r'\^\(([a-z|-]+)\)\(:\|\$\)', guard.SCRIPT_READ_NAMES.pattern).group(1).split('|'), names
+names = re.fullmatch(r'\^\(([a-z|-]+)\)\(:\|\$\)', guard.SCRIPT_READ_NAMES.pattern).group(1).split('|')
 assert not any(refused(f'{runner} {name}') or refused(f'npm run {name}:unit')
                for runner in ('yarn', 'pnpm') for name in names), 'an allowed script name is refused'
 assert all(refused(command) for command in (
