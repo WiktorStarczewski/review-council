@@ -198,6 +198,50 @@ class WorkhorseTests(unittest.TestCase):
             self.workhorse.record_quota_disabled_escalation = original_quota
         self.assertEqual(seen, [(session, '4', seat, 'escalate-sonnet')])
 
+    def test_escalate_uses_frozen_repair_executor_and_load_from_the_failed_panel(self):
+        session = Path(self.temp.name)
+        seat = 'escalate-sol'
+        (session / 'roster.json').write_text(json.dumps({'seats': []}))
+        sol = {'seat': seat, 'family': 'sol', 'adapter': 'codex', 'model': 'gpt-6.2-sol',
+               'effort': 'high', 'extra': False}
+        sonnet = {'seat': 'escalate-sonnet', 'family': 'sonnet', 'adapter': 'claude',
+                  'model': 'sonnet', 'effort': 'high', 'extra': False}
+        opus = {'adapter': 'claude', 'model': 'opus', 'effort': 'high', 'lab': 'anthropic'}
+        for panel, executor, reads, tokens, timestamp in (
+            ('12x5', sol, 2, 30_000, 100),
+            ('12x6', sonnet, 1, 20_000, 200),
+            ('12x7', sol, 90, 900_000, 300),
+        ):
+            executor_seat = executor['seat']
+            manifest = session / f'r{panel}-evidence.manifest.json'
+            manifest.write_text(json.dumps({
+                'label': panel,
+                'phase': 'repair',
+                'assignments': {executor_seat: {'adapter': executor['adapter']}},
+                'replacement_executor': executor,
+                'task_capacity': {'seats': {executor_seat: {
+                    'mandatory_repository_reads': reads, 'repository_source_target': 'review',
+                }}},
+            }))
+            refusal = session / f'r{panel}-{executor_seat}.capacity-refusal'
+            refusal.write_text(json.dumps({'projected_tokens': tokens}))
+            for path in (manifest, refusal):
+                os.utime(path, (timestamp, timestamp))
+
+        for global_executor, lab in ((sonnet, 'anthropic'), (sol, 'openai')):
+            with self.subTest(current_escalation=global_executor['seat']):
+                (session / 'escalation.json').write_text(json.dumps({
+                    **global_executor, 'version': 1, 'lab': lab,
+                }))
+                with (patch.dict(os.environ, {'REVIEW_COUNCIL_HOST': 'codex'}),
+                      patch.object(self.workhorse, '_candidates', return_value=({}, {'opus': opus})),
+                      patch.object(self.workhorse, 'record_quota_disabled_escalation', return_value=2) as bind,
+                      patch.object(self.workhorse, 'holds_assignment', return_value=True) as holds):
+                    chosen = self.workhorse.escalate(session, seat, panel='12x5')
+                self.assertEqual(chosen['seat'], 'escalate-opus')
+                bind.assert_called_once_with(session, '12x5', seat, 'escalate-opus')
+                holds.assert_called_once_with({'reads': 2, 'target': 'review', 'tokens': 30_000}, 'claude', 'opus')
+
     def test_credit_or_auth_failure_blocks_a_failed_cursor_run_only(self):
         blocked = self.workhorse.cursor_writer_blocked
         self.assertTrue(blocked(1, '', 'You are out of credits'))

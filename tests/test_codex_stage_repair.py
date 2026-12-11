@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / 'plugins/review-council/scripts'
@@ -341,6 +342,27 @@ class StageRepairTests(unittest.TestCase):
         plan = json.loads((seat.stage_dir / 'stage-plan.json').read_text())['stages']
         return next(index for index, stage in enumerate(plan, 1)
                     if len(stage['reads']) == size and (kind is None or stage['kind'] == kind))
+
+    def test_prepared_proof_scope_excludes_darwin_scratch(self):
+        helper = load(HELPER)
+        for platform, denies in (
+            ('linux', {}),
+            ('darwin', {':slash_tmp': 'deny', '/private/var/tmp': 'deny'}),
+        ):
+            for count in (1, 2):
+                with self.subTest(platform=platform, reads=count):
+                    seat = self.seat(plan=paired_patch_chunks if count == 2 else None)
+                    with patch.object(helper.sys, 'platform', platform):
+                        step = helper.stage_step(seat.stage_dir, seat.raw, seat.turn, seat.prompt,
+                                                 seat.name, seat.root, seat.session)
+                    self.assertEqual(step[0], 'run')
+                    prompt = Path(step[1])
+                    scheduled = [shlex.split(command)[-1] for command in reads(prompt)]
+                    self.assertEqual(len(scheduled), count)
+                    grants = {':minimal': 'read', **dict.fromkeys(scheduled, 'read'), **denies}
+                    fields = ','.join(f'{json.dumps(key)}={json.dumps(value)}'
+                                      for key, value in grants.items())
+                    self.assertEqual(prompt.with_suffix('.filesystem').read_text(), '{' + fields + '}')
 
     def test_exact_reads_follow_the_plan_without_repairs(self):
         seat = self.seat()
