@@ -1743,6 +1743,23 @@ def verification_capacity_partitions_connected_specialist():
         assert {fragment.name for fragment in fragments.iterdir()} == set(scopes)
         manifest_hash = hashlib.sha256(packed).hexdigest()
         assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir())
+
+        audit_spec = importlib.util.spec_from_file_location(
+            'verification_read_audit', Path(script).parent / 'lib' / 'review-read-audit.py')
+        audit = importlib.util.module_from_spec(audit_spec)
+        audit_spec.loader.exec_module(audit)
+        with tempfile.TemporaryDirectory(prefix='verification-audit-cache-') as temp:
+            for version, raw in ((6, packed), (5, interned)):
+                path.write_bytes(raw)
+                expected_hash = hashlib.sha256(raw).hexdigest()
+                cache = Path(temp) / str(version)
+                identity = audit._evidence_cache_identity(path, False, True)
+                evidence = audit._load_evidence_module()
+                cold = audit.cached_validated_manifest(evidence, path, cache)
+                assert cold == (expanded, expected_hash)
+                assert audit._evidence_cache_hit(cache, identity) == expected_hash
+                warm = audit.cached_validated_manifest(evidence, path, cache)
+                assert warm == cold, f'warm audit cache returned unexpanded source context v{version}'
         path.write_bytes(original)
 
         facts_path = session / 'rbounded-evidence.json'
