@@ -158,6 +158,7 @@ t-prompt-inputs.sh::test_prompt_inputs	1	normal
 t-prompt-panel.sh::test_panel_source_snapshot_lists_each_tree_once	1	normal
 t-prompt-panel.sh::test_panel_render_matches_per_seat_and_validates_manifest_once	2	normal
 t-prompt-panel.sh::test_panel_verification_prompts_carry_sibling_site_check	2	normal
+t-prompt-panel.sh::test_prompt_evidence_contract_scopes_verification_checks	3	normal
 t-prompt-panel.sh::test_scoped_plan_cites_frozen_source_or_inline_plan	2	normal
 t-prompt-panel.sh::test_scoped_code_prompts_cite_frozen_source	2	normal
 t-prompt-panel.sh::test_whole_tree_path_alias_keeps_full_citations	2	normal
