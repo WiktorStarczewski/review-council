@@ -4,7 +4,7 @@
 
 ## 0.11.1
 
-- Use the failed panel’s frozen executor and read limits when replacing a reviewer.
+- Bind reviewer replacements to the failed panel’s executor and read limits, and ignore context refusals from older prompts.
 - Restrict prepared Codex turns on macOS to the assigned evidence files by excluding shared scratch paths.
 
 ## 0.11.0

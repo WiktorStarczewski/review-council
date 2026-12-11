@@ -372,12 +372,8 @@ def failed_assignment_load(session, seat, panel=None):
     session = Path(session)
     if panel is None:
         manifests = _recorded_files(session, 'r*-evidence.manifest.json')
-        refusal_name = re.compile(r'r[A-Za-z0-9._]+-' + re.escape(seat) + r'\.capacity-refusal')
-        refusals = (path for path in _recorded_files(session, 'r*-' + seat + '.capacity-refusal')
-                    if refusal_name.fullmatch(path.name))
     else:
         manifests = (session / f'r{panel}-evidence.manifest.json',)
-        refusals = (session / f'r{panel}-{seat}.capacity-refusal',)
     load = {}
     for path in manifests:
         try:
@@ -391,7 +387,16 @@ def failed_assignment_load(session, seat, panel=None):
             load['reads'] = row['mandatory_repository_reads']
             load['target'] = row.get('repository_source_target')
         break
-    for path in refusals:
+    if panel is not None:
+        prompt = session / f'r{panel}-{seat}.prompt.md'
+        refusal = _attempt_module().capacity_refusal(session, panel, seat, prompt)
+        if refusal is not None:
+            load['tokens'] = refusal['projected_tokens']
+        return load
+    refusal_name = re.compile(r'r[A-Za-z0-9._]+-' + re.escape(seat) + r'\.capacity-refusal')
+    for path in _recorded_files(session, 'r*-' + seat + '.capacity-refusal'):
+        if not refusal_name.fullmatch(path.name):
+            continue
         try:
             tokens = json.loads(path.read_text(encoding='utf-8'))['projected_tokens']
         except (OSError, UnicodeError, ValueError, KeyError, TypeError):
@@ -538,12 +543,16 @@ def escalation_override(session, family, host=None):
     return target
 
 
-def record_quota_disabled_escalation(session, panel, failed_seat, replacement_seat):
+def _attempt_module():
     attempt_path = Path(__file__).resolve().with_name('rev-attempt.py')
     spec = importlib.util.spec_from_file_location('rev_attempt_for_escalation', attempt_path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.record_quota_disabled_escalation(
+    return module
+
+
+def record_quota_disabled_escalation(session, panel, failed_seat, replacement_seat):
+    return _attempt_module().record_quota_disabled_escalation(
         Path(session), panel, failed_seat, replacement_seat)
 
 
