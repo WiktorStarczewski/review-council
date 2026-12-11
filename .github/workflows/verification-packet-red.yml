@@ -1,0 +1,19 @@
+name: Verification packet capacity regression
+on:
+  push:
+    branches: [ci/review-council-packet-capacity-red-20261211]
+permissions:
+  contents: read
+jobs:
+  exact-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 896fe3153f359832ff2f0f785f5707d19b075410
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 896fe3153f359832ff2f0f785f5707d19b075410
+      - run: python3 -m unittest discover -s tests -p test_code_source_promotion.py -k test_verification_admits_hex_heavy_source_packets -v
