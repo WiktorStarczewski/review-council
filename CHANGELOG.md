@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.20
+
+- Stop retrying Claude reviews when the provider reports a terminal subscription payment failure.
+
 ## 0.10.19
 
 - State which generated files mechanical review assignments cover so reviewers can finish the required checks within the existing read limits.
