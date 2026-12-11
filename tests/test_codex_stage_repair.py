@@ -509,7 +509,7 @@ class StageRepairTests(unittest.TestCase):
         stage = self.first_stage(seat, 1, 'required source segments')
         following = self.plan_reads(seat)[stage][0]
         transcript = self.drive(seat, {stage: lambda listed: [following] + listed})
-        self.assertEqual(transcript[-1][0], 'refuse')
+        self.assertEqual(transcript[-1][0], 'audit-refuse')
         self.assertIn('reordered-required-source-segments', transcript[-1][1])
 
     def test_required_source_segments_are_staged_one_per_turn(self):
@@ -609,7 +609,7 @@ class StageRepairTests(unittest.TestCase):
     def test_a_plan_seat_first_call_outside_the_contract_is_refused(self):
         seat = self.plan_seat('terra')
         transcript = self.drive(seat, {1: lambda listed: ['ls src']})
-        self.assertEqual(transcript[-1][0], 'refuse')
+        self.assertEqual(transcript[-1][0], 'audit-refuse')
         self.assertEqual(len(transcript), 2)
         self.assertIn('invalid-plan-first-call', transcript[-1][1])
 

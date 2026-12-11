@@ -1116,6 +1116,28 @@ print(audit["status"], len(audit["violations"]), sorted({row["code"] for row in 
   )
 }
 
+test_seat_codex_prepared_stage_refusal_is_a_hard_audit_failure() {
+  ( local _path="$PATH"; seat_env
+    local R="$T/refused-stage-root" S="$T/refused-stage-session" calls
+    seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
+    mkdir -p "$S/calls"; : > "$S/calls.log"
+    SHIM_MODE=staged-audit SHIM_STAGE_SLIP='1:unassigned' SHIM_STAGE_DIR="$S/calls" \
+      SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "a refused prepared stage is an unusable seat" "$?" 2
+    assert_grep "a rejected prepared stage leaves a durable audit" "$S/r1-codex-luna.read-audit.json" \
+      '"code":"unnamed-session-artifact"'
+    calls=$(wc -l < "$S/calls.log" | tr -d ' ')
+    SHIM_MODE=staged-audit SHIM_STAGE_DIR="$S/calls" SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "a same-label prepared-stage retry is refused" "$?" 2
+    assert_grep "the durable audit makes the assignment replaceable" "$S/err" 'failed a hard evidence audit'
+    assert_eq "a rejected prepared-stage retry does not reach the provider" \
+      "$(wc -l < "$S/calls.log" | tr -d ' ')" "$calls"
+    seat_env_reset "$_path"
+  )
+}
+
 test_seat_codex_review_turn_refusal_is_a_hard_audit_failure() {
   ( local _path="$PATH"; seat_env
     local R="$T/refused-turn-root" S="$T/refused-turn-session" target calls
@@ -1123,10 +1145,17 @@ test_seat_codex_review_turn_refusal_is_a_hard_audit_failure() {
     target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
       "$S/r1-codex-luna.prompt.md")
     mkdir -p "$S/calls"; : > "$S/calls.log"
-    SHIM_MODE=exitcode SHIM_EXIT_CODE=8 SHIM_CALLS_FILE="$S/calls.log" \
-      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
-    assert_eq "a CLI exit 8 with no refusal is an unusable seat" "$?" 2
-    assert_exit "and leaves no read audit, so its exact retry runs" 1 test -e "$S/r1-codex-luna.read-audit.json"
+    local diagnostic
+    for diagnostic in 'codex adapter: prepared evidence read audit rejected the stream: diagnostic' \
+      'codex adapter: review turn ran a command the read audit rejects (unsupported-shell-command)'; do
+      SHIM_MODE=exitcode SHIM_EXIT_CODE=8 SHIM_EXIT_STDERR="$diagnostic" SHIM_CALLS_FILE="$S/calls.log" \
+        "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+      assert_eq "a CLI exit 8 is an unusable seat" "$?" 2
+      assert_exit "provider diagnostics do not create a hard read-audit failure" 1 \
+        test -e "$S/r1-codex-luna.read-audit.json"
+    done
+    assert_eq "the exact retry reaches the provider despite its diagnostic text" \
+      "$(wc -l < "$S/calls.log" | tr -d ' ')" 2
     : > "$S/calls.log"
     SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" \
       SHIM_REVIEW_EXTRA_COMMAND='node --test src/lib.py' SHIM_STAGE_DIR="$S/calls" \
@@ -1156,6 +1185,47 @@ print("bounded-read audit violations: " + ",".join(sorted({row["code"] for row i
     assert_eq "the exact relaunch is refused" "$?" 2
     assert_grep "as a hard evidence audit failure" "$S/err" 'failed a hard evidence audit'
     assert_eq "before any provider call" "$(wc -l < "$S/calls.log" | tr -d ' ')" "$calls"
+    seat_env_reset "$_path"
+  )
+}
+
+test_seat_codex_findings_turn_refusal_is_a_hard_audit_failure() {
+  ( local _path="$PATH"; seat_env
+    local R="$T/refused-findings-root" S="$T/refused-findings-session" target calls
+    seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
+    target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
+      "$S/r1-codex-luna.prompt.md")
+    mkdir -p "$S/calls"; : > "$S/calls.log"
+    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" SHIM_FINDINGS_UNASSIGNED_READ=1 \
+      SHIM_STAGE_DIR="$S/calls" SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "a hard violation in the findings turn rejects the seat" "$?" 2
+    assert_grep "a rejected findings turn leaves a durable audit" "$S/r1-codex-luna.read-audit.json" \
+      '"code":"unnamed-session-artifact"'
+    calls=$(wc -l < "$S/calls.log" | tr -d ' ')
+    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" SHIM_STAGE_DIR="$S/calls" \
+      SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "a rejected findings turn cannot retry the same assignment" "$?" 2
+    assert_eq "the blocked findings retry spends no provider call" \
+      "$(wc -l < "$S/calls.log" | tr -d ' ')" "$calls"
+    seat_env_reset "$_path"
+  )
+}
+
+test_seat_codex_audits_the_final_turn_even_when_its_read_is_allowed() {
+  ( local _path="$PATH"; seat_env
+    local R="$T/allowed-final-read-root" S="$T/allowed-final-read-session" target
+    seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
+    target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
+      "$S/r1-codex-luna.prompt.md")
+    mkdir -p "$S/calls"; : > "$S/calls.log"
+    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" SHIM_FINDINGS_ALLOWED_READ="$target" \
+      SHIM_STAGE_DIR="$S/calls" SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "even an allowed command cannot be used in the findings turn" "$?" 1
+    assert_grep "a final turn with an allowed command still receives a full replay" \
+      "$S/r1-codex-luna.read-audit.json" '"status":"valid"'
     seat_env_reset "$_path"
   )
 }
