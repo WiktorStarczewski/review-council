@@ -6567,6 +6567,20 @@ def validate_source_context_snapshot(repo, session, manifest, canonical_changes=
         if cached is None:
             canonical_facts = facts(repo, manifest['snapshot_tree'], hunks, categories,
                                     manifest['base_tree'], entries_by_tree)
+            partition_proof = None
+            if manifest.get('partitioned_shares'):
+                dependencies = canonical_facts['dependencies']
+                partition_proof = (dependencies, historical_partition_edges(
+                    repo, manifest['base_tree'], manifest['semantic_paths'], dependencies))
+        else:
+            partition_proof = cached.get('partition_proof')
+        if partition_proof is not None:
+            dependencies, history = partition_proof
+            if recorded['dependencies'] != dependencies:
+                raise ValueError('partition dependencies do not match the frozen snapshot')
+            if manifest['partition_history'] != history:
+                raise ValueError('historical partition dependencies do not match the frozen base')
+        if cached is None:
             canonical_facts['hunks'] = hunks
             if expected_hunks is not None:
                 canonical_facts['source_context_hunks'] = expected_hunks
@@ -6615,6 +6629,7 @@ def validate_source_context_snapshot(repo, session, manifest, canonical_changes=
             SOURCE_CONTEXT_RECONSTRUCTION_MEMO[key] = {
                 'canonical': canonical,
                 'source_context_hunks': expected_hunks,
+                'partition_proof': partition_proof,
             }
 
 
@@ -7919,11 +7934,6 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
     if manifest['word_counts'] != words or any(type(n) is not int for n in manifest['word_counts'].values()):
         raise ValueError('manifest word counts mismatch')
     validate_components(session, manifest, evidence)
-    if manifest.get('partitioned_shares') and not offline:
-        history = historical_partition_edges(Repository(session), manifest['base_tree'],
-                                             manifest['semantic_paths'], evidence['dependencies'])
-        if manifest['partition_history'] != history:
-            raise ValueError('historical partition dependencies do not match the frozen base')
     validate_source_context(session, manifest, evidence)
     canonical_delta = None
     verification_mode = (verification_specialist_mode(assigned, owner)
