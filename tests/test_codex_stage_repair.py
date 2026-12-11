@@ -244,19 +244,12 @@ def paired_patch_chunks(plan):
 
 
 class StageRepairTests(unittest.TestCase):
-    def test_review_turn_rule_warns_about_rejected_workspace_selectors(self):
-        helper = load(HELPER)
-        guard = helper.read_audit_module().READONLY_POLICY
-        rule = helper.turn_command_rule()
-        for command in ('pnpm --filter workspace-package test', 'pnpm --dir packages/one test',
-                        'pnpm -C packages/one test', 'yarn --cwd packages/one test',
-                        'npm --prefix packages/one test'):
-            with self.subTest(command=command):
-                with self.assertRaises(guard.Blocked):
-                    guard.validate(command)
-                self.assertIn(' '.join(command.split()[:2]), rule)
-        self.assertIn('inspect the test and existing CI evidence instead', rule)
-        guard.validate('pnpm test')
+    def test_review_turn_rule_uses_ci_for_runtime_checks(self):
+        rule = load(HELPER).turn_command_rule()
+        self.assertIn('Do not execute tests, builds, linters, or type checks', rule)
+        self.assertIn('use existing CI evidence', rule)
+        self.assertNotIn('`npx` runs only', rule)
+        self.assertNotIn('A permitted test', rule)
 
     @classmethod
     def setUpClass(cls):

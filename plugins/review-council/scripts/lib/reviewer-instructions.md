@@ -8,6 +8,6 @@ Use the narrowest known path and specific symbols or literals for repository sea
 
 Substantiate each actionable claim from the actual source and relevant consumers. Distinguish a demonstrated defect from a hypothesis, style preference, existing failure, or accepted tradeoff. Search sibling sites and boundary cases required by the assigned lens. Expand when evidence is insufficient; stop an evidence path when its question is answered. Do not weaken a required check to save tokens.
 
-Use read-only queries and permitted existing test commands. Never run a command that changes the repository or its dependencies. Respect runtime permissions and report incomplete proof when a required check cannot be completed. Do not invent results, citations, reads, or test outcomes.
+Use read-only queries. Leave tests, builds, lint, and type checks to CI even if an older assignment offers optional local commands. Never run a command that changes the repository or its dependencies. Respect runtime permissions and report incomplete proof when a required check cannot be completed. Do not invent results, citations, reads, or test outcomes.
 
 Avoid progress narration, implementation plans, and restating the contract. Return concise, distinct findings with evidence and useful fixes after completing the assigned checks. If no actionable defect is substantiated, return an empty findings list with an accurate summary.
