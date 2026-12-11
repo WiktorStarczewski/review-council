@@ -1,0 +1,21 @@
+name: Mechanical share prompt expected regression
+on:
+  push:
+    branches: [ci/mechanical-share-prompt-red-20261211]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 77f3dcf6a723b398775c98fd8a53b0e5e7f14392
+          persist-credentials: false
+      - name: Reproduce the locale-only share prompt issue
+        run: |
+          test "$(git rev-parse HEAD)" = "77f3dcf6a723b398775c98fd8a53b0e5e7f14392"
+          python3 -m unittest discover -s tests -p test_code_source_promotion.py -k test_locale_only_verification_share_has_bounded_mechanical_prompt -v
