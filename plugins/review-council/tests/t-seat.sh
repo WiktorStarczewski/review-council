@@ -379,7 +379,10 @@ assert 'at most 6 command_execution calls total' in first_review_prompt, first_r
 assert 'Use at most two source reads per investigation turn' in first_review_prompt, first_review_prompt
 assert 'Next evidence question:' in next_review_prompt and 'src/two.ts' in next_review_prompt, next_review_prompt
 assert 'searches as well as reads: plan at most 5 and return continue' in next_review_prompt, next_review_prompt
-assert 'alone or before a `:`, so `yarn ts` and `yarn jest` are refused' in next_review_prompt, next_review_prompt
+for prompt in (first_review_prompt, next_review_prompt):
+    assert 'Do not execute tests, builds, linters, or type checks' in prompt, prompt
+    assert 'use existing CI evidence' in prompt, prompt
+    assert '`npx` runs only' not in prompt, prompt
 assert 'Of that allowance, 0 of 4 repository tool calls are used and 4 remain.' in first_review_prompt, first_review_prompt
 assert ('The previous turn ran 1 of its 6 allowed command_execution calls and returned 0.1 KiB of its 32 KiB.'
         in next_review_prompt), next_review_prompt
@@ -577,19 +580,14 @@ test_seat_codex_luna_allows_five_commands_per_review_turn() {
     "$(head -n 1 "$L/calls/call-1.stdin" | grep -c '^This review runs in bounded explicit turns\. The turn rules after the assignment below ')" 1
   assert_grep "Luna plans one call under its cap, searches included" "$L/calls/call-1.stdin" \
     'Every command counts toward that limit, searches as well as reads: plan at most 5 and return continue'
-  assert_grep "the review prompt names the programs the read-only policy refuses" "$L/calls/call-1.stdin" \
-    'no `node`, `python3` or other interpreter, no `make` and no bare `tsc`\.'
-  assert_grep "the review prompt states the policy's package-script name rule" "$L/calls/call-1.stdin" \
-    'A `yarn`, `npm` or `pnpm` script runs only when it is named [a-z, -]+, alone or before a `:`, so `yarn ts` and `yarn jest` are refused'
-  assert_grep "the review prompt names the only npx tools the policy runs" "$L/calls/call-1.stdin" \
-    '`npx` runs only `jest`, `vitest run`, `tsc --noEmit`, `eslint`, `mocha` or `prettier --check`; and no runner takes `--fix`, `--write` or `-u`\.'
-  assert_grep "the review prompt counts a permitted test command toward the turn caps" "$L/calls/call-1.stdin" \
-    'A permitted test, lint or typecheck command still counts toward the per-turn command limit, and its output counts toward the 32 KiB only when it succeeds\.'
-  python3 - "$SCRIPTS/lib/readonly-bash-guard.py" "$L/calls/call-1.stdin" <<'PY'
+  assert_grep "the review prompt uses existing CI evidence instead of local runtime checks" "$L/calls/call-1.stdin" \
+    'Do not execute tests, builds, linters, or type checks; use existing CI evidence'
+  assert_nogrep "the review prompt omits optional local runner instructions" "$L/calls/call-1.stdin" \
+    'A permitted test|`npx` runs only|`yarn`, `npm` or `pnpm` script runs only'
+  python3 - "$SCRIPTS/lib/readonly-bash-guard.py" <<'PY'
 import importlib.util
 import re
 import sys
-from pathlib import Path
 
 spec = importlib.util.spec_from_file_location('guard', sys.argv[1])
 guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
@@ -599,22 +597,19 @@ def refused(command):
     except guard.Blocked:
         return True
     return False
-prompt = Path(sys.argv[2]).read_text()
-listed = re.search(r'script runs only when it is named ([a-z, -]+), alone or before', prompt).group(1)
-names = listed.replace(' or ', ', ').split(', ')
-assert names == re.fullmatch(r'\^\(([a-z|-]+)\)\(:\|\$\)', guard.SCRIPT_READ_NAMES.pattern).group(1).split('|'), names
+names = re.fullmatch(r'\^\(([a-z|-]+)\)\(:\|\$\)', guard.SCRIPT_READ_NAMES.pattern).group(1).split('|'), names
 assert not any(refused(f'{runner} {name}') or refused(f'npm run {name}:unit')
-               for runner in ('yarn', 'pnpm') for name in names), 'a listed script name is refused'
+               for runner in ('yarn', 'pnpm') for name in names), 'an allowed script name is refused'
 assert all(refused(command) for command in (
     'node --test src/lib.py', 'python3 -c 1', 'make test', 'tsc --noEmit', 'yarn ts',
     'yarn jest', 'npm run build', 'npx tsx src/a.ts', 'npx vitest src',
     'npx playwright test', 'npx eslint --fix src', 'npx prettier --check --write src',
-    'yarn test -u')), 'a program the rule refuses runs'
+    'yarn test -u')), 'a forbidden program runs'
 assert not any(refused(command) for command in (
     'npx jest src', 'npx vitest run src', 'npx tsc --noEmit', 'npx eslint src', 'npx mocha',
-    'npx prettier --check src', 'pytest -q')), 'a runner the rule permits is refused'
+    'npx prettier --check src', 'pytest -q')), 'an allowed runner is refused'
 PY
-  assert_eq "the rule's script names and examples match the read-only policy" "$?" 0
+  assert_eq "the read-only guard retains its command policy" "$?" 0
   assert_grep "the review prompt spells the search limiter with its space" "$L/calls/call-1.stdin" \
     'Keep the space in every result limiter, as in `\| head -80`\.'
 
