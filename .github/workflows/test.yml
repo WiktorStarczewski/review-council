@@ -25,7 +25,9 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_latest_roster.py -k test_codex_completed_turn_clears_recovered_provider_errors -v
       - name: Use CI for reviewer runtime evidence
         if: always()
-        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_review_turn_rule_uses_ci_for_runtime_checks -v
+        run: |
+          python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_review_turn_rule_uses_ci_for_runtime_checks -v
+          bash plugins/review-council/tests/run-tests.sh prompt_evidence_contract
       - name: Codex stage context accounting
         if: always()
         run: python3 -m unittest discover -s tests -p test_codex_capacity.py -k test_the_projection_counts -v

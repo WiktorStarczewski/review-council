@@ -558,7 +558,7 @@ You are one independent reviewer on a read-only multi-model code review panel. S
 EOC
     if [ "$ADAPTER" = codex ]; then
       cat <<'EOC'
-- Use existing CI evidence for runtime checks. Inspect source and tests without executing tests, builds, linters, or type checks. Report unsupported runtime claims as unverified; unread assigned evidence or an exhausted review-call budget still requires an INCOMPLETE PROOF result.
+- Use existing CI evidence for runtime checks. Inspect source and tests without executing tests, builds, linters, or type checks. If a claim can only be settled by running new code, say in the finding that it is unverified at runtime. Unread assigned evidence or an exhausted review-call budget still requires an INCOMPLETE PROOF result.
 EOC
     else
       cat <<'EOC'
