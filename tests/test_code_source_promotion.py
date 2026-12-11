@@ -1,5 +1,6 @@
 """Full code scopes retain exact consumer and edited-assertion source proofs."""
 import argparse
+from collections import Counter
 import copy
 import hashlib
 import json
@@ -169,6 +170,132 @@ class CodeSourcePromotionTests(unittest.TestCase):
             fixture.write(path, (fixture.root / path).read_text().replace('assert "old', 'assert "new'))
         self.assert_full_proof(fixture, {path: (2, 2) for path in paths})
 
+    def test_oversized_import_component_keeps_full_patch_coverage(self):
+        fixture = self.fixture()
+        paths = [f'src/module{index:02d}.py' for index in range(12)]
+        for index, path in enumerate(paths):
+            successor = index + 1 if index != len(paths) - 1 else index - 1
+            fixture.write(path, f'from src.module{successor:02d} import read{successor:02d}\n'
+                          f'def read{index:02d}():\n    return read{successor:02d}()\n')
+        fixture.freeze()
+        for path in paths:
+            source = (fixture.root / path).read_text()
+            body = ''.join(f'    value_{line:03d} = "{line:03d}-' + 'x' * 128 + '"\n'
+                           for line in range(280))
+            fixture.write(path, source.replace('    return', body + '    return'))
+        model = 'gpt-6.2-sol'
+        (fixture.session / 'roster.json').write_text(json.dumps({'seats': [
+            {'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+            for seat in ('sol', 'second', 'third', 'fourth')
+        ] + [{'seat': 'unused', 'adapter': 'claude', 'model': 'sonnet',
+              'effort': 'xhigh', 'extra': True}]}))
+        catalog = fixture.session.parent / 'models.json'
+        catalog.write_text(json.dumps({'models': [{
+            'slug': model, 'visibility': 'list', 'context_window': 450_000,
+            'effective_context_window_percent': 100,
+        }]}))
+        fixture.env['REVIEW_COUNCIL_CODEX_MODELS_CACHE'] = str(catalog)
+
+        process = fixture.prepare()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        evidence = load_evidence()
+        manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
+        self.assertEqual(manifest['paths'], paths)
+        coverage = {'integration': Counter(), 'specialist': Counter()}
+        for seat, assignment in manifest['assignments'].items():
+            packet = manifest['source_context']['seats'][seat]
+            assigned = evidence.split_patch(Path(assignment['patch']).read_bytes(), paths)
+            coverage[packet['role']].update(assigned.keys())
+            capacity = manifest['task_capacity']['seats'][seat]
+            self.assertLessEqual(capacity['projected_context_tokens'], capacity['context_budget_tokens'], seat)
+        self.assertEqual(coverage['integration'], Counter(paths))
+        self.assertEqual(sorted(coverage['specialist']), paths)
+
+    def test_verification_admits_hex_heavy_source_packets(self):
+        fixture = self.fixture()
+        fixture.phase = 'verification'
+        model = 'gpt-6.2-sol'
+        logical = ('sol', 'second', 'third', 'fourth')
+        paths = [f'src/node_{index:02d}.py' for index in range(8)]
+        for index, path in enumerate(paths):
+            imports = f'from src.node_{index - 1:02d} import read_{index - 1:02d}\n\n' if index else ''
+            hex_lines = ''.join(f'    value_{line:03d} = "{line:032x}{"abcdef" * 8}"\n'
+                                for line in range(120))
+            tail = f'read_{index - 1:02d}()' if index else 'value_000'
+            fixture.write(path, f'{imports}def read_{index:02d}():\n{hex_lines}    return {tail}\n')
+        fixture.freeze()
+        for index, path in enumerate(paths):
+            original = (fixture.root / path).read_text()
+            expansion = ''.join(f'    extra_{line:03d} = "{index:02d}-{line:03d}-{"x" * 80}"\n'
+                                for line in range(165))
+            fixture.write(path, f'{original.rstrip()} + "new"\n\n'
+                          f'def feature_{index:02d}():\n{expansion}    return extra_000\n')
+        roster = {'seats': [{'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+                            for seat in logical]}
+        (fixture.session / 'roster.json').write_text(json.dumps(roster))
+        catalog = fixture.session.parent / 'models.json'
+        fixture.env.update(REVIEW_COUNCIL_HOST='codex', REVIEW_COUNCIL_CODEX_MODELS_CACHE=str(catalog))
+
+        def set_budget(limit):
+            catalog.write_text(json.dumps({'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': -(-limit * 100 // 55),
+                'effective_context_window_percent': 100,
+            }]}))
+
+        def command(*args):
+            process = subprocess.run([str(arg) for arg in args], env=fixture.env,
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            return process.stdout.strip()
+
+        evidence = load_evidence()
+        helper = SCRIPTS / 'lib' / 'codex-proof-stages.py'
+        assignments = [f'{seat}={bundle}' for seat, bundle in zip(logical, evidence.BUNDLES, strict=True)]
+
+        def admission(label, manifest):
+            panel = fixture.session / f'r{label}-panel.tsv'
+            seats = evidence.launch_seats(manifest, roster)
+            panel.write_text(''.join(f'{seat}\t{manifest["assignments"][seat]["bundle"]}\tVerify source proof\n'
+                                     for seat, _ in seats))
+            mpath = fixture.session / f'r{label}-evidence.manifest.json'
+            prompts = command(SCRIPTS / 'rev-prompt.sh', fixture.session, label, '--panel', panel,
+                              '--phase', fixture.phase, '--evidence', mpath).splitlines()
+            rows = {}
+            for prompt, (seat, _) in zip(prompts, seats, strict=True):
+                stages = fixture.session.parent / f'{label}-{seat}-stages'
+                command(sys.executable, helper, '--prompt', prompt, '--seat', seat, '--model', model,
+                        '--stage-dir', stages)
+                rows[seat] = command(sys.executable, helper, '--capacity', stages, '--prompt', prompt,
+                                     '--model', model).split('\t')
+            return rows
+
+        set_budget(10_000_000)
+        options = argparse.Namespace(session=str(fixture.session), label='pilot', phase=fixture.phase,
+                                     assignment=assignments, head=None, full_seat=logical[-1])
+        with patch.dict(os.environ, fixture.env):
+            evidence._prepare_locked(options, fixture.session, compact=True, reuse_patch_navigation=True)
+        pilot_path = fixture.session / 'rpilot-evidence.manifest.json'
+        pilot = evidence.expand_manifest(json.loads(pilot_path.read_bytes()))
+        previous = admission('pilot', pilot)
+        planned = max(row['projected_context_tokens'] for row in pilot['task_capacity']['seats'].values())
+        strongest, tokens = max(((seat, int(row[1])) for seat, row in previous.items()),
+                                key=lambda entry: entry[1])
+        self.assertGreater(tokens, planned, f'fixture needs an exact packet overshoot: {strongest}')
+        self.assertGreater(len(evidence.seat_assigned_files(
+            pilot['assignments'][strongest], pilot['components'])), 1)
+
+        set_budget(planned)
+        args = [arg for value in assignments for arg in ('--assignment', value)]
+        selected = command(sys.executable, SCRIPTS / 'rev-evidence.py', 'prepare', fixture.session,
+                           fixture.label, '--phase', fixture.phase, '--full-seat', logical[-1], *args)
+        manifest, _ = evidence.validated_manifest(Path(selected))
+        self.assertTrue(manifest['source_context']['patch_backed_navigation_reused'])
+        self.assertEqual(manifest['paths'], paths)
+        self.assertEqual({owner for _, owner in evidence.launch_seats(manifest, roster)}, set(logical))
+        for seat, verdict in admission(fixture.label, manifest).items():
+            self.assertIn(verdict[0], ('fits', 'raise'),
+                          f'prepared assignment exceeds exact Codex launch capacity: {seat}: {verdict}')
+
     def test_scattered_code_proofs_fit_without_dropping_required_ranges(self):
         fixture = self.fixture()
         paths = [f'tests/test_{index:02d}.py' for index in range(20)]
@@ -234,6 +361,86 @@ class CodeSourcePromotionTests(unittest.TestCase):
         self.assertTrue(manifest['source_context']['compact_proofs'])
         self.assertEqual(manifest['paths'], ['src/check.py'])
 
+    def test_patch_backed_navigation_keeps_equal_coordinate_historical_bytes(self):
+        fixture = self.fixture()
+        path = 'src/policy.py'
+        old = 'def policy():\n    return "old"\n'
+        new = 'def policy():\n    return "new"\n'
+        fixture.write(path, old)
+        fixture.freeze()
+        fixture.write(path, new)
+        evidence = load_evidence()
+        repository = evidence.Repository(fixture.session)
+        base = repository.tree(fixture.base)
+        snapshot, unsafe = repository.snapshot()
+        self.assertEqual(unsafe, [])
+        patches, hunks, _, _ = repository.changes(base, snapshot)
+        patch = dict(patches)[path]
+        facts = {
+            'hunks': hunks,
+            'symbols': [
+                {'name': 'policy', 'path': path, 'line': 1, 'line_end': 2, 'blob_tree': tree}
+                for tree in (snapshot, base)
+            ],
+            'call_sites': [],
+            'related_tests': [],
+            'gates': [],
+        }
+        seat = fixture.seat
+        components = evidence.components_for({path: patch}, [], {seat: 'simplicity'}, seat)
+        assignment = {seat: {'adapter': 'codex', 'full_state': True,
+                             'components': [components[0]['id']]}}
+        inputs = evidence.source_context_inputs(repository, snapshot, base, facts, components)
+
+        def plan(**options):
+            return evidence.plan_source_context(
+                snapshot, base, facts, components, assignment, seat, 'r1', inputs,
+                patch_bodies={seat: patch}, compact=True, **options)
+
+        def literal_shard_ranges(context):
+            return [row for shard in context['seats'][seat]['shards'] for row in shard['ranges']]
+
+        ordinary = plan()
+        self.assertEqual({row['blob_tree'] for row in literal_shard_ranges(ordinary)}, {base, snapshot})
+        reused = plan(reuse_patch_navigation=True)
+        self.assertTrue(reused['patch_backed_navigation_reused'])
+        self.assertFalse(reused['seats'][seat]['source_read_required'])
+        patch_rows = reused['seats'][seat]['required_source_ranges']
+        self.assertEqual(len(patch_rows), 1)
+        current = patch_rows[0]
+        self.assertEqual((current['path'], current['blob_tree'], current['line_start'], current['line_end']),
+                         (path, snapshot, 1, 2))
+        self.assertEqual(current['content_sha256'], hashlib.sha256(new.encode()).hexdigest())
+        self.assertEqual(current['segments'], [])
+        span = evidence.patch_proof_span(evidence.patch_new_side_index(patch), current,
+                                        evidence.split_lf_lines(new.encode()))
+        self.assertEqual(span, (current['patch_proof']['patch_line_start'],
+                                current['patch_proof']['patch_line_end']))
+
+        historical, = literal_shard_ranges(reused)
+        self.assertEqual((historical['path'], historical['blob_tree'],
+                          historical['line_start'], historical['line_end']), (path, base, 1, 2))
+        self.assertEqual(historical['content_sha256'], hashlib.sha256(old.encode()).hexdigest())
+        self.assertNotIn('patch_proof', historical)
+
+    def test_reused_navigation_keeps_whole_mandatory_live_target(self):
+        evidence = load_evidence()
+        snapshot = 'a' * 40
+        full_hash = 'b' * 64
+        row = {
+            'path': 'src/policy.py', 'blob_tree': snapshot, 'line_start': 1, 'line_end': 241,
+            'priority': 0, 'content_sha256': full_hash, 'reused_navigation': True,
+            'reasons': ['declaration:changed-line-anchor'], 'segments': [],
+            'patch_proof': {'patch_line_start': 6, 'patch_line_end': 246,
+                            'target': {'line_start': 1, 'line_end': 240, 'content_sha256': 'c' * 64}},
+        }
+        packet = {'shards': [], 'omitted_source_ranges': [], 'required_source_ranges': [row],
+                  'omitted': {}}
+        self.assertTrue(evidence.repository_source_read_required(packet, True, snapshot))
+        target = evidence.repository_source_target(packet, snapshot)
+        self.assertEqual((target['line_start'], target['line_end'], target['content_sha256']),
+                         (1, 241, full_hash))
+
     def test_compact_packet_binds_snapshot_ranges_and_keeps_historical_segments(self):
         evidence = load_evidence()
         sources = {'src/first.py': [b'first\n'], 'src/second.py': [b'second\n']}
@@ -278,6 +485,35 @@ class CodeSourcePromotionTests(unittest.TestCase):
         manifest['semantic_paths'].append('yarn.lock')
         with self.assertRaisesRegex(ValueError, 'capacity share paths do not follow its components'):
             evidence.validate_share_assignments(manifest, full, components, None)
+
+    def test_partition_interface_cannot_lose_current_or_historical_bytes(self):
+        evidence = load_evidence()
+        current, historical = 'current', 'historical'
+        owned, peer = 'src/owned.py', 'src/peer.py'
+        owner_id = ('100644', 'owned-blob')
+        component = {'id': 'cluster', 'files': [owned, peer], 'boundary': [owned, peer],
+                     'edges': [{'source': owned, 'target': peer, 'kind': 'local-import'}]}
+        assignment = {'adapter': 'codex', 'scope': 'share', 'share_paths': [owned],
+                      'components': ['cluster'], 'partition_interfaces': {'cluster': [peer]}}
+        for preferred, peer_body in ((current, b'x' * 40000 + b'\n'),
+                                     (historical, b'x' * 40000 + b'\n'),
+                                     (current, None), (current, b''), (historical, None)):
+            with self.subTest(tree=preferred, missing=peer_body is None, length=len(peer_body or b'')):
+                peer_id = ('100644', 'peer-blob')
+                entries = {current: {owned: owner_id}, historical: {}}
+                other_tree = historical if preferred == current else current
+                blobs = {owner_id: b'owned_current = 1\n', ('100644', 'other-peer'): b'not_the_required_tree = 1\n'}
+                entries[other_tree][peer] = ('100644', 'other-peer')
+                if peer_body is not None:
+                    entries[preferred][peer] = peer_id
+                    blobs[peer_id] = peer_body
+                facts = {'hunks': [{'path': owned, 'sha256': 'hunk'}], 'call_sites': [],
+                         'related_tests': [], 'gates': [], 'symbols': [
+                             {'path': peer, 'name': 'peer', 'line': 1, 'line_end': 1, 'blob_tree': preferred}]}
+                with self.assertRaisesRegex(ValueError, 'required partition interface'):
+                    evidence.plan_source_context(current, historical, facts, [component], {'sol-s1': assignment},
+                                                 None, 'interface', (entries[current], entries[historical], blobs, {}),
+                                                 compact=True, reuse_patch_navigation=True)
 
     def test_missing_import_target_still_refuses_before_manifest_publication(self):
         fixture = self.fixture()

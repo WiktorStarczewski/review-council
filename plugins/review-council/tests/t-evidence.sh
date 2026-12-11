@@ -976,11 +976,12 @@ def fixture(name='repo', object_format=None, adapter='agent'):
         def prepare(label='1', phase='discovery', *extra, **kw):
             call('prepare', session, label, '--phase', phase, *extra, **kw)
             return json.loads((session / f'r{label}-evidence.manifest.json').read_text())
-        def finish(label='1'):
+        def finish(label='1', findings=None):
             mpath = session / f'r{label}-evidence.manifest.json'
             for seat in json.loads(mpath.read_text())['assignments']:
                 (session / f'r{label}-{seat}.prompt.md').write_text(call('render', mpath, seat))
-                (session / f'r{label}-{seat}.json').write_text('{"summary":"verified","findings":[]}')
+                (session / f'r{label}-{seat}.json').write_text(json.dumps({
+                    'summary': 'verified', 'findings': (findings or {}).get(seat, [])}, separators=(',', ':')))
                 (session / f'r{label}-{seat}.exit').write_text('0\n')
                 write_agent_audit(session, label, seat)
             call('receipt', session, label)
@@ -1572,6 +1573,341 @@ def verification_source_context_change(change):
         assert coverage['snapshot_tree'] == snapshot
         assert {name: (session / name).read_bytes() for name in frozen_inputs} == frozen_inputs
         assert {name: (session / name).read_bytes() for name in sealed} == sealed
+
+def verification_delta_capacity_retries_cumulative_shares():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        model = 'gpt-6-luna'
+        roster_path = session / 'roster.json'
+        roster = json.loads(roster_path.read_text())
+        for seat in roster['seats']:
+            seat.update(model=model, effort='xhigh')
+        roster_path.write_text(json.dumps(roster))
+        paths = ['main.py', *(f'module_{index:02d}.py' for index in range(12))]
+        for index, path in enumerate(paths[1:]):
+            body = ''.join(f'    value_{line:03d} = "{index:02d}-{line:03d}-' + 'x' * 70 + '"\n'
+                           for line in range(330))
+            write(path, f'def module_{index:02d}():\n' + body + '    return value_000\n')
+        (session / 'files.txt').write_text('\n'.join(paths) + '\n')
+        (session / 'untracked.txt').write_text('\n'.join(paths[1:]) + '\n')
+
+        def capacity(name, window):
+            cache = session.parent / name
+            cache.write_text(json.dumps({'client_version': '0.0.0-test', 'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': window,
+                'effective_context_window_percent': 100}]}))
+            return {'REVIEW_COUNCIL_CODEX_MODELS_CACHE': str(cache),
+                    'REVIEW_COUNCIL_HOST': 'codex'}
+
+        roomy = capacity('roomy.json', 100_000_000)
+        reviewed = prepare('reviewed', 'risk', *assign, env=roomy)
+        assert 'shares' not in reviewed
+        finish('reviewed')
+        historical = {path: path.read_bytes() for path in session.glob('rreviewed-*')}
+        head = session / 'coverage-head.json'
+        historical[head] = head.read_bytes()
+        prior = module.prior_coverage(session, module.Repository(session), reviewed['base_tree'])
+        assert prior['status'] == 'valid', prior
+
+        write('main.py', (root / 'main.py').read_text().replace('return 2', 'return 3', 1))
+        delta = prepare('delta', 'verification', *assign, env=roomy)
+        owner = delta['mechanical_owner']
+        assert delta['predecessor'] == json.loads(historical[head])
+        assert delta['delta_paths'] == ['main.py']
+        assert {seat for seat in seats if delta['assignments'][seat]['scope'] == 'delta'} == set(seats) - {owner}
+        limit = delta['task_capacity']['seats'][owner]['projected_context_tokens'] * 10 // 13
+        tight = capacity('tight.json', -(-limit * 100 // 55))
+
+        recovered = prepare('recovered', 'verification', *assign, env=tight)
+        delta_path = session / 'rdelta-evidence.manifest.json'
+        recovered_path = session / 'rrecovered-evidence.manifest.json'
+        assert call('same-source', delta_path, recovered_path).strip() == delta['snapshot_tree']
+        assert recovered['inputs'] == delta['inputs']
+        assert recovered['source_context']['enabled'] is True
+        assert recovered['fallback_reason'] is None and recovered['predecessor'] is None
+        assert recovered['semantic_paths'] == recovered['paths'] == sorted(paths)
+        share_seats = recovered['shares'][owner]['seats']
+        assert len(share_seats) >= 2
+        assert set(recovered['assignments']) == (set(seats) - {owner}) | set(share_seats)
+        assert sorted(path for seat in share_seats
+                      for path in recovered['assignments'][seat]['share_paths']) == sorted(paths)
+        assert {recovered['assignments'][seat]['scope'] for seat in set(seats) - {owner}} == {'semantic'}
+        call('verify', recovered_path, env=tight)
+        assert all(path.read_bytes() == raw for path, raw in historical.items())
+        finish('recovered')
+        coverage = json.loads(call('current-coverage', session))
+        assert coverage['eligible'] is True and coverage['snapshot_tree'] == delta['snapshot_tree'], coverage
+        assert all(path.read_bytes() == raw for path, raw in historical.items() if path != head)
+
+def verification_capacity_partitions_connected_specialist():
+    with fixture(adapter='codex') as (root, session, git, write, call, prepare, finish):
+        model = 'gpt-6-luna'
+        roster_path = session / 'roster.json'
+        roster = json.loads(roster_path.read_text())
+        for seat in roster['seats']:
+            seat.update(model=model, effort='xhigh')
+        roster_path.write_text(json.dumps(roster))
+        paths = [f'node_{index:02d}.py' for index in range(12)]
+        connected = set(paths[:8])
+        original_base = git('rev-parse', 'HEAD')
+        write('node_03.py', 'def rule_03():\n    return "old interface"\n')
+        write('test_cross.py', 'from node_03 import rule_03\nassert rule_03() == "old interface"\n')
+        git('add', 'node_03.py', 'test_cross.py')
+        git('commit', '-qm', 'historical test dependency')
+        scope_path = session / 'scope.env'
+        scope_path.write_text(scope_path.read_text().replace(original_base, git('rev-parse', 'HEAD')))
+        for index, path in enumerate(paths):
+            imported = f'from node_{index - 1:02d} import rule_{index - 1:02d}\n\n' if 0 < index < 8 else ''
+            body = ''.join(f'    value_{line:03d} = "{index:02d}-{line:03d}-' + 'x' * 70 + '"\n'
+                           for line in range(330))
+            result = f'rule_{index - 1:02d}()' if imported else 'value_000'
+            write(path, imported + f'def rule_{index:02d}():\n' + body + f'    return {result}\n')
+        write('test_cross.py', 'from node_00 import rule_00\nfrom node_07 import rule_07\nassert rule_00() == rule_07()\n')
+        paths.append('test_cross.py')
+        (session / 'files.txt').write_text('\n'.join(['main.py', *paths]) + '\n')
+        (session / 'untracked.txt').write_text('\n'.join(
+            path for path in paths if path not in ('node_03.py', 'test_cross.py')) + '\n')
+
+        def capacity(name, window):
+            cache = session.parent / name
+            cache.write_text(json.dumps({'client_version': '0.0.0-test', 'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': window,
+                'effective_context_window_percent': 100}]}))
+            return {'REVIEW_COUNCIL_CODEX_MODELS_CACHE': str(cache),
+                    'REVIEW_COUNCIL_HOST': 'codex'}
+
+        roomy = capacity('roomy.json', 100_000_000)
+        whole = prepare('whole', 'verification', *assign, env=roomy)
+        component = next(c for c in whole['components'] if set(c['files']) == connected)
+        [specialist] = component['specialists']
+        assignment = whole['assignments'][specialist]
+        assert assignment['scope'] == 'semantic' and assignment['components'] == [component['id']]
+        owner = whole['mechanical_owner']
+        patch_floor = module.context_budget.projected_context_tokens(
+            module.patch_read_sizes(assignment, whole['patch_sets'][assignment['patch_set']]), [], [],
+            headroom=False)
+        limit = patch_floor * 4 // 5
+        tight = capacity('tight.json', -(-limit * 100 // 55))
+
+        bounded = prepare('bounded', 'verification', *assign, env=tight)
+        path = session / 'rbounded-evidence.manifest.json'
+        assert call('same-source', session / 'rwhole-evidence.manifest.json', path).strip() == whole['snapshot_tree']
+        assert bounded['components'] == whole['components']
+        assert bounded['source_context']['enabled'] is True
+        launch = [row.split('\t') for row in call('seats', path).splitlines()]
+        assert {logical for _, logical in launch} == set(seats)
+        scopes = bounded['assignments']
+        assert set(scopes) == {physical for physical, _ in launch}
+
+        def packet_paths(physical):
+            packet = bounded['source_context']['seats'][physical]
+            rows = [row for shard in packet['shards'] for row in shard['ranges']]
+            rows += packet['required_source_ranges']
+            return {row['path'] for row in rows if row['blob_tree'] == bounded['snapshot_tree']}
+
+        for logical, expected_paths in ((specialist, connected), (owner, set(whole['paths']))):
+            parts = [physical for physical, original in launch if original == logical]
+            assert len(parts) >= 2
+            assert all(scopes[physical]['bundle'] == whole['assignments'][logical]['bundle']
+                       and scopes[physical]['model'] == model for physical in parts)
+            primary = [item for physical in parts for item in scopes[physical]['share_paths']]
+            assert set(primary) == expected_paths and len(primary) == len(expected_paths)
+            assigned_paths = {physical: set(scopes[physical]['share_paths']) for physical in parts}
+            crossing = [edge for edge in component['edges'] if {edge['source'], edge['target']} <= connected
+                        and not any({edge['source'], edge['target']} <= files for files in assigned_paths.values())]
+            assert crossing, assigned_paths
+            for edge in crossing:
+                assert any({edge['source'], edge['target']} <= assigned_paths[physical] | packet_paths(physical)
+                           for physical in parts), (logical, edge)
+
+        for row in bounded['task_capacity']['seats'].values():
+            assert row['projected_context_tokens'] <= limit
+        call('verify', path, env=tight)
+
+        test_component = next(c for c in whole['components'] if 'test_cross.py' in c['files'])
+        assert test_component['id'] != component['id']
+        integration = [physical for physical, logical in launch if logical == owner]
+        test_owner = next(physical for physical in integration if 'test_cross.py' in scopes[physical]['share_paths'])
+        other_end = {'node_00.py', 'node_07.py'} - set(scopes[test_owner]['share_paths'])
+        assert other_end and other_end <= packet_paths(test_owner), (test_owner, other_end)
+        packet = bounded['source_context']['seats'][test_owner]
+        rows = [row for shard in packet['shards'] for row in shard['ranges']] + packet['required_source_ranges']
+        assert all(any(row['path'] == peer and 'declaration:partition-interface' in row['reasons']
+                       for row in rows) for peer in other_end), ('required cut interface', test_owner, other_end)
+        assert 'node_03.py' not in scopes[test_owner]['share_paths']
+        assert any(row['path'] == 'node_03.py' and row['blob_tree'] == bounded['base_tree']
+                   and 'declaration:partition-interface' in row['reasons'] for row in rows), (
+                       'required historical cut interface', test_owner)
+
+        original = path.read_bytes()
+        expanded = module.expand_manifest(json.loads(original))
+        old_limit = module.MANIFEST_MAX_BYTES
+        try:
+            module.MANIFEST_MAX_BYTES = len(original) - 1
+            compact = module.manifest_bytes(expanded)
+            assert len(compact) <= module.MANIFEST_MAX_BYTES, 'compact v4 exceeded the limit'
+            assert json.loads(compact) == json.loads(original), 'compact v4 changed the manifest'
+            module.MANIFEST_MAX_BYTES = len(compact) - 1
+            interned = module.manifest_bytes(expanded)
+            assert len(interned) <= module.MANIFEST_MAX_BYTES, 'v5 exceeded the limit'
+            assert module.expand_manifest(json.loads(interned)) == expanded, 'v5 changed the source proof'
+            module.MANIFEST_MAX_BYTES = len(interned) - 1
+            try:
+                packed = module.manifest_bytes(expanded)
+            except ValueError as error:
+                raise AssertionError('repeated source paths should fit the existing manifest limit') from error
+            assert len(packed) <= module.MANIFEST_MAX_BYTES, 'v6 exceeded the limit'
+            module.MANIFEST_MAX_BYTES = len(packed)
+            assert module.manifest_bytes(expanded) == packed, 'a fitting v6 manifest changed bytes'
+            module.MANIFEST_MAX_BYTES -= 1
+            try:
+                row_packed = module.manifest_bytes(expanded)
+            except ValueError as error:
+                raise AssertionError('packed source range rows should fit the existing manifest limit') from error
+            assert len(row_packed) <= module.MANIFEST_MAX_BYTES, 'v7 exceeded the limit'
+        finally:
+            module.MANIFEST_MAX_BYTES = old_limit
+        wire = json.loads(packed)
+        assert wire['source_context']['schema_version'] == 6, 'wrong fallback wire version'
+        assert module.expand_manifest(wire) == expanded, 'v6 changed the source proof'
+        ranges = []
+        for packet in wire['source_context']['seats'].values():
+            ranges.extend(packet['omitted_source_ranges'])
+            ranges.extend(packet['required_source_ranges'])
+            ranges.extend(row for shard in packet['shards'] for row in shard['ranges'])
+        assert ranges, 'v6 fixture has no source ranges'
+        row = ranges[0]
+        for invalid in (True, -1, len(wire['source_context']['source_paths']), 'main.py'):
+            row['path'] = invalid
+            try:
+                module.expand_manifest(wire)
+            except ValueError as error:
+                assert 'source context range path' in str(error), error
+            else:
+                raise AssertionError('invalid interned source path was accepted')
+
+        row_wire = json.loads(row_packed)
+        row_context = row_wire['source_context']
+        assert row_context['schema_version'] == 7, 'wrong packed range wire version'
+        assert module.expand_manifest(row_wire) == expanded, 'v7 changed the source proof'
+        assert row_wire['artifacts'] == json.loads(packed)['artifacts'], 'v7 changed artifact hashes'
+        packets = row_context['seats'].values()
+        assert all(isinstance(row, dict) for packet in packets for row in packet['required_source_ranges'])
+        packed_ranges = next((shard['ranges'] for packet in packets for shard in packet['shards']
+                              if shard['ranges']), [])
+        assert packed_ranges and isinstance(packed_ranges[0], list), 'v7 fixture has no packed shard rows'
+        row = packed_ranges[0]
+        for invalid in (row[:-1], [*row, None], [True, *row[1:]],
+                        [*row[:5], len(row_context['source_identities']), *row[6:]]):
+            packed_ranges[0] = invalid
+            try:
+                module.expand_manifest(row_wire)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid packed range length or reference was accepted')
+        packed_ranges[0] = row
+
+        source = module.expand_manifest(json.loads(original))['source_context']
+        packet = next(packet for packet in source['seats'].values() if packet['shards'])
+        ranges = packet['shards'][0]['ranges']
+        regular = ranges[0]
+        exceptional = dict(regular, metadata={'retained': True})
+        packet['omitted_source_ranges'] = [regular, exceptional]
+        ranges.append(exceptional)
+        mixed = module.wire_source_context(source, version=7)
+        packet = next(packet for packet in mixed['seats'].values() if packet['shards'])
+        assert isinstance(packet['omitted_source_ranges'][0], list), 'normal omitted range was not packed'
+        assert isinstance(packet['omitted_source_ranges'][1], dict), 'exceptional omitted range lost its fields'
+        assert isinstance(packet['shards'][0]['ranges'][-1], dict), 'exceptional shard range lost its fields'
+        assert module.expand_source_context(mixed) == source, 'mixed v7 ranges did not round trip'
+
+        path.write_bytes(row_packed)
+        call('verify', path, env=tight)
+        fragments = session / 'interned-fragments'
+        fragments.mkdir()
+        call('render-panel', path, *scopes, '--phase', 'verification', '--output-dir', fragments, env=tight)
+        assert {fragment.name for fragment in fragments.iterdir()} == set(scopes), 'missing v7 prompt fragment'
+        manifest_hash = hashlib.sha256(row_packed).hexdigest()
+        assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir()), 'v7 prompt lost its raw hash'
+
+        audit_spec = importlib.util.spec_from_file_location(
+            'verification_read_audit', Path(script).parent / 'lib' / 'review-read-audit.py')
+        audit = importlib.util.module_from_spec(audit_spec)
+        audit_spec.loader.exec_module(audit)
+        with tempfile.TemporaryDirectory(prefix='verification-audit-cache-') as temp:
+            for version, raw in ((7, row_packed), (6, packed), (5, interned)):
+                path.write_bytes(raw)
+                expected_hash = hashlib.sha256(raw).hexdigest()
+                cache = Path(temp) / str(version)
+                identity = audit._evidence_cache_identity(path, False, True)
+                evidence = audit._load_evidence_module()
+                cold = audit.cached_validated_manifest(evidence, path, cache)
+                assert cold == (expanded, expected_hash), f'cold audit changed source proof or hash v{version}'
+                assert cache.exists(), f'cold audit did not publish a cache v{version}'
+                assert audit._evidence_cache_hit(cache, identity) == expected_hash, f'audit cache was not reusable v{version}'
+                warm = audit.cached_validated_manifest(evidence, path, cache)
+                assert warm == cold, f'warm audit cache returned unexpanded source context v{version}'
+        path.write_bytes(original)
+
+        facts_path = session / 'rbounded-evidence.json'
+        frozen_facts = facts_path.read_bytes()
+        forged = json.loads(frozen_facts)
+        forged['dependencies'].append({'source': 'test_cross.py', 'target': 'node_03.py', 'kind': 'local-import'})
+        facts_path.write_bytes(module.encoded(forged))
+        try:
+            module.validate_source_context_snapshot(module.Repository(session), session, expanded)
+        except ValueError as error:
+            assert 'partition dependencies do not match the frozen snapshot' in str(error), error
+        else:
+            raise AssertionError('partition accepted a base-only dependency forged as current')
+        finally:
+            facts_path.write_bytes(frozen_facts)
+
+        original_roster = {row['seat']: row for row in roster['seats']}
+        for physical, logical in launch:
+            realized = module.executor_row_for_manifest(session, bounded, physical)
+            assert {key: realized.get(key) for key in ('adapter', 'model', 'effort')} == {
+                key: original_roster[logical].get(key) for key in ('adapter', 'model', 'effort')}
+        first = next(physical for physical, logical in launch if logical == specialist)
+        for bad_seat in (first, 'extra-proof'):
+            invalid_roster = {'seats': [*roster['seats'], dict(original_roster[specialist],
+                                                            seat=bad_seat, extra=True)]}
+            tampered = json.loads(original)
+            if bad_seat != first:
+                tampered['shares'][bad_seat] = {'seats': [bad_seat + '-s1', bad_seat + '-s2'],
+                                                'components': [component['id']]}
+            try:
+                module.with_manifest_shares(invalid_roster, tampered)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('share identity resolves outside the frozen core: ' + bad_seat)
+        for corruption in ('missing', 'paths', 'model'):
+            tampered = json.loads(original)
+            if corruption == 'missing':
+                del tampered['assignments'][first]
+            elif corruption == 'paths':
+                tampered['assignments'][first]['share_paths'].pop()
+            else:
+                tampered['assignments'][first]['model'] = 'gpt-6.2-sol'
+            path.write_bytes(module.encoded(tampered))
+            call('verify', path, good=False, env=tight)
+        path.write_bytes(original)
+
+        finding_path = scopes[first]['share_paths'][0]
+        finish('bounded', {first: [{'severity': 'P2', 'file': finding_path, 'line_start': 1, 'line_end': 1,
+            'claim': 'Prior interface finding', 'evidence': 'Fixture anchor.', 'suggested_fix': 'Verify routing.',
+            'confidence': 0.9}]})
+        coverage = json.loads(call('current-coverage', session))
+        assert coverage['eligible'] is True and coverage['snapshot_tree'] == whole['snapshot_tree'], coverage
+        sealed = json.loads((session / 'rbounded-coverage.receipt.json').read_bytes())
+        assert [finding['owners'] for finding in sealed['findings']] == [[first]]
+        write(finding_path, (root / finding_path).read_text() + '\n\ndef verify_prior_finding():\n    return 1\n')
+        follow_up = prepare('follow-up', 'verification', *assign, env=roomy)
+        assert follow_up['predecessor']['receipt'] == 'rbounded-coverage.receipt.json'
+        reviewed_path = next(c for c in follow_up['components'] if finding_path in c['files'])
+        assert reviewed_path['prior_owners'] == [specialist]
+        call('verify', session / 'rfollow-up-evidence.manifest.json', env=roomy)
 
 def verification_delta_retains_restored_path_source_context():
     verification_source_context_change('restored')
@@ -5674,7 +6010,9 @@ cases = (
     opaque_mode_transition, invalid_manifests, phase_and_predecessor_integrity,
     source_context_inputs_batches_uncached_blobs, source_context_memo_validation_guards,
     source_context_memo_reuses_shared_predecessor_reconstruction,
-    cumulative_verification_routing, verification_delta_retains_restored_path_source_context,
+    cumulative_verification_routing, verification_delta_capacity_retries_cumulative_shares,
+    verification_capacity_partitions_connected_specialist,
+    verification_delta_retains_restored_path_source_context,
     verification_delta_source_context_controls, verification_nested_restoration_retains_instruction_context,
     verification_nested_restoration_refuses_unusable_instruction_budget, coverage_head_publication_is_monotonic,
     same_stat_and_index_flags, cstyle_enclosing_bodies, wallet_scale,
@@ -5754,6 +6092,8 @@ groups = {
         source_context_inputs_batches_uncached_blobs, source_context_memo_validation_guards,
         source_context_memo_reuses_shared_predecessor_reconstruction,
     ),
+    'verification_capacity': (verification_delta_capacity_retries_cumulative_shares,
+                              verification_capacity_partitions_connected_specialist),
     'routing': (
         cumulative_verification_routing, verification_delta_retains_restored_path_source_context,
         verification_delta_source_context_controls, verification_nested_restoration_retains_instruction_context,
@@ -5859,6 +6199,10 @@ test_evidence_source_context_memo() {
 
 test_evidence_hardening_routing() {
   REV_EVIDENCE_GROUP=routing evidence_hardening
+}
+
+test_evidence_verification_delta_capacity() {
+  REV_EVIDENCE_GROUP=verification_capacity evidence_hardening
 }
 
 test_evidence_hardening_context() {

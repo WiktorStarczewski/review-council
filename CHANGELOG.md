@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.10.18
+
+- Reuse exact frozen patch evidence when compiling large Codex review assignments.
+- Pack repeated source ranges and account for rendered packet hashes before splitting verification assignments.
+- Resume existing patch-backed review evidence with the current Codex recovery workflow.
+
 ## 0.10.17
 
 - Restrict prepared Codex proof turns to the evidence files scheduled for that turn. The read audit and the configured review budgets remain in force.

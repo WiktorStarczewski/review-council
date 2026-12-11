@@ -40,14 +40,32 @@ IDENTITY_HASH = re.compile(
     rb' (?:tree|blob) [0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9a-f])'
     rb'| (?:content )?SHA-256 [0-9a-f]{64}(?![0-9a-f])')
 REASON_HASH = re.compile(rb'("[a-z-]+):[0-9a-f]{64}"')
+PATCH_BACKED_NAVIGATION_MARKER = b'Patch-backed navigation reused: true'
+PATCH_REFERENCE_HEADING = b'Patch-proven source ranges (snapshot lines=assigned patch lines):'
+PATCH_PROVEN_RANGE = re.compile(
+    rb'Patch-proven source range: (.+):([0-9]+)-([0-9]+)'
+    rb' tree [0-9a-f]{40,64} blob [0-9a-f]{40,64} content SHA-256 [0-9a-f]{64} reasons \[.*\]'
+    rb'; assigned patch lines ([0-9]+)-([0-9]+)'
+    rb' deliver these exact lines, so it has no source segment to read\.')
+
+
+def compact_patch_reference(path, line_start, line_end, patch_line_start, patch_line_end):
+    return f'{path}: {line_start}-{line_end}={patch_line_start}-{patch_line_end}'.encode()
 
 
 def compact_review_prompt(raw):
     """The assignment prompt a Codex seat reads in review turn 1, without the tree, blob and
     content hashes on its evidence lines; the audit and the stage plan keep the receipted file."""
     lines = raw.split(b'\n')
+    reuse_patch_navigation = PATCH_BACKED_NAVIGATION_MARKER in lines
     for index, line in enumerate(lines):
-        if IDENTITY_LINE.match(line):
+        if line == PATCH_BACKED_NAVIGATION_MARKER:
+            lines[index] = PATCH_REFERENCE_HEADING
+        elif reuse_patch_navigation and (proof := PATCH_PROVEN_RANGE.fullmatch(line)):
+            path, start, end, patch_start, patch_end = proof.groups()
+            lines[index] = compact_patch_reference(
+                path.decode(), int(start), int(end), int(patch_start), int(patch_end))
+        elif IDENTITY_LINE.match(line):
             lines[index] = REASON_HASH.sub(rb'\1"', IDENTITY_HASH.sub(b'', line))
     return b'\n'.join(lines)
 
