@@ -2105,19 +2105,39 @@ PY
     assert_exit "changing the frozen source invalidates the shortened plan" 2 \
       python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
     replace_literal "$R/src/sibling.ts" ' = 3;' ' = 2;' || return
-    replace_literal "$S/fix-plan.md" '## C-01' $'Shared invariant: use one shared check.\n\n## C-01' || return
-    hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
-    local full
-    full=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p3 \
-      --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
-      --full-seat sol --assignment sol=plan-completeness) || return
-    python3 - "$full" <<'PY'
+    local reason full
+    for reason in 'a changed common invariant' 'a continued interaction field' \
+                  'another cluster ID in the rule' 'another cluster path in the prediction'; do
+      cp "$S/r1p2-plan.md" "$S/fix-plan.md"
+      case "$reason" in
+        'a changed common invariant')
+          replace_literal "$S/fix-plan.md" '## C-01' $'Shared invariant: use one shared check.\n\n## C-01' || return
+          replace_literal "$S/fix-plan.md" 'before the result leaves the function' 'before returning' || return
+          ;;
+        'a continued interaction field')
+          replace_literal "$S/fix-plan.md" $'Interacts with: none.\nTest: tests/sibling.test.ts:2' \
+            $'Interacts with: none.\n    Wait for the shared dependency before applying this cluster.\nTest: tests/sibling.test.ts:2' || return
+          ;;
+        'another cluster ID in the rule')
+          replace_literal "$S/fix-plan.md" 'before the result leaves the function' 'after C-01 applies its rule' || return
+          ;;
+        'another cluster path in the prediction')
+          replace_literal "$S/fix-plan.md" 'by accepting a value above the limit.' \
+            'because the assertion in tests/service.test.ts observes a value above the limit.' || return
+          ;;
+      esac
+      hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+      full=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p3 \
+        --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+        --full-seat sol --assignment sol=plan-completeness) || return
+      python3 - "$full" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))
-assert m['assignments']['sol']['plan_clusters'] == ['C-01', 'C-02']
+assert m['assignments']['sol']['plan_clusters'] == ['C-01', 'C-02'], m['assignments']['sol']['plan_clusters']
 assert 'reuse' not in m['plan']
 PY
-    assert_eq "a changed common invariant restores full plan review" "$?" 0
+      assert_eq "$reason restores full plan review" "$?" 0
+    done
   )
 }
 
