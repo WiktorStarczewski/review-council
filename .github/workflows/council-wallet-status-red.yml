@@ -23,4 +23,4 @@ jobs:
           cat "$RUNNER_TEMP/status-result.log"
           test "$result" = 1
           grep -F 'FAIL a process lookup timeout leaves the seat status unknown' "$RUNNER_TEMP/status-result.log"
-          grep -F 'ok   status recovers when the process lookup works again' "$RUNNER_TEMP/status-result.log"
+          grep -F 'ok   a subsequent process lookup can confirm the reviewer is still running' "$RUNNER_TEMP/status-result.log"
