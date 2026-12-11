@@ -492,38 +492,47 @@ def digest(data):
 SOURCE_CONTEXT_WIRE_VERSION = 4
 SOURCE_CONTEXT_HASH_WIRE_VERSION = 5
 SOURCE_CONTEXT_PATH_WIRE_VERSION = 6
+SOURCE_CONTEXT_RANGE_WIRE_VERSION = 7
+PACKED_RANGE_FIELDS = ('path', 'line_start', 'line_end', 'reasons', 'component_set',
+                       'source_identity', 'content_sha256', 'priority')
+PACKED_RANGE_KEYS = frozenset(PACKED_RANGE_FIELDS)
 SOURCE_HASH_FIELDS = ('blob_mode', 'blob_oid', 'blob_tree', 'hunk_binding_sha256')
 
 
 def wire_source_context(context, *, version=SOURCE_CONTEXT_WIRE_VERSION):
-    """Store component sets by seat and intern source identities and paths in later versions."""
+    """Store per-seat sets and compact repeated proof records in later versions."""
     identities = {}
     paths = {}
+    indexed_paths = version >= SOURCE_CONTEXT_PATH_WIRE_VERSION
+    packed_ranges = version == SOURCE_CONTEXT_RANGE_WIRE_VERSION
 
-    def swap(row, sets):
+    def swap(row, sets, pack=False):
         row = dict(row)
         row['component_set'] = sets.setdefault(tuple(row.pop('component_ids')), len(sets))
         if version >= SOURCE_CONTEXT_HASH_WIRE_VERSION:
             identity = tuple(row.pop(field) for field in SOURCE_HASH_FIELDS)
             row['source_identity'] = identities.setdefault(identity, len(identities))
-        if version == SOURCE_CONTEXT_PATH_WIRE_VERSION:
+        if indexed_paths:
             row['path'] = paths.setdefault(row['path'], len(paths))
+        if pack and packed_ranges and row.keys() == PACKED_RANGE_KEYS:
+            return [row[field] for field in PACKED_RANGE_FIELDS]
         return row
 
     seats = {}
     for seat, packet in context['seats'].items():
         sets = {}
         stored = dict(packet)
-        stored['omitted_source_ranges'] = [swap(row, sets) for row in packet['omitted_source_ranges']]
+        stored['omitted_source_ranges'] = [
+            swap(row, sets, pack=True) for row in packet['omitted_source_ranges']]
         stored['required_source_ranges'] = [swap(row, sets) for row in packet['required_source_ranges']]
-        stored['shards'] = [dict(shard, ranges=[swap(row, sets) for row in shard['ranges']])
+        stored['shards'] = [dict(shard, ranges=[swap(row, sets, pack=True) for row in shard['ranges']])
                             for shard in packet['shards']]
         stored['component_sets'] = [list(ids) for ids in sets]
         seats[seat] = stored
     stored = dict(context, schema_version=version, seats=seats)
     if version >= SOURCE_CONTEXT_HASH_WIRE_VERSION:
         stored['source_identities'] = [list(identity) for identity in identities]
-    if version == SOURCE_CONTEXT_PATH_WIRE_VERSION:
+    if indexed_paths:
         stored['source_paths'] = list(paths)
     return stored
 
@@ -532,12 +541,13 @@ def expand_source_context(context):
     """Inverse of wire_source_context. A schema 3 context already carries its component_ids."""
     if not isinstance(context, dict) or context.get('schema_version') not in (
             SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION,
-            SOURCE_CONTEXT_PATH_WIRE_VERSION):
+            SOURCE_CONTEXT_PATH_WIRE_VERSION, SOURCE_CONTEXT_RANGE_WIRE_VERSION):
         return context
     if not isinstance(context.get('seats'), dict):
         raise ValueError('invalid source context seats')
     interned = context['schema_version'] >= SOURCE_CONTEXT_HASH_WIRE_VERSION
-    indexed_paths = context['schema_version'] == SOURCE_CONTEXT_PATH_WIRE_VERSION
+    indexed_paths = context['schema_version'] >= SOURCE_CONTEXT_PATH_WIRE_VERSION
+    packed_ranges = context['schema_version'] == SOURCE_CONTEXT_RANGE_WIRE_VERSION
     identities = context.get('source_identities')
     paths = context.get('source_paths')
     if not interned and 'source_identities' in context:
@@ -556,7 +566,11 @@ def expand_source_context(context):
                           or len(paths) != len(set(paths))):
         raise ValueError('invalid source context path table')
 
-    def swap(row, sets, seat):
+    def swap(row, sets, seat, unpack=False):
+        if unpack and packed_ranges and isinstance(row, list):
+            if len(row) != len(PACKED_RANGE_FIELDS):
+                raise ValueError('invalid packed source context range: ' + seat)
+            row = dict(zip(PACKED_RANGE_FIELDS, row))
         index = row.get('component_set') if isinstance(row, dict) else None
         if type(index) is not int or not 0 <= index < len(sets) or 'component_ids' in row:
             raise ValueError('invalid source context component set: ' + seat)
@@ -588,10 +602,10 @@ def expand_source_context(context):
             raise ValueError('invalid source context component sets: ' + seat)
         expanded = {key: value for key, value in packet.items() if key != 'component_sets'}
         expanded['omitted_source_ranges'] = [
-            swap(row, sets, seat) for row in packet['omitted_source_ranges']]
+            swap(row, sets, seat, unpack=True) for row in packet['omitted_source_ranges']]
         expanded['required_source_ranges'] = [
             swap(row, sets, seat) for row in packet['required_source_ranges']]
-        expanded['shards'] = [dict(shard, ranges=[swap(row, sets, seat) for row in shard['ranges']])
+        expanded['shards'] = [dict(shard, ranges=[swap(row, sets, seat, unpack=True) for row in shard['ranges']])
                               for shard in packet['shards']]
         seats[seat] = expanded
     expanded = {key: value for key, value in context.items()
@@ -621,7 +635,7 @@ def manifest_bytes(manifest):
     raw = encoded(stored)
     if len(raw) > MANIFEST_MAX_BYTES and manifest.get('partitioned_shares'):
         for version in (SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION,
-                        SOURCE_CONTEXT_PATH_WIRE_VERSION):
+                        SOURCE_CONTEXT_PATH_WIRE_VERSION, SOURCE_CONTEXT_RANGE_WIRE_VERSION):
             if version != SOURCE_CONTEXT_WIRE_VERSION:
                 stored['source_context'] = wire_source_context(manifest['source_context'], version=version)
             raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
