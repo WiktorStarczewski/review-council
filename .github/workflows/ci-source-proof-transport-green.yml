@@ -1,0 +1,22 @@
+name: Source proof transport qualification
+on:
+  push:
+    branches: [ci/source-proof-transport-green-20261211]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a23d69b4c83ab5f4beb9c82882cb09e0b979acd0
+          persist-credentials: false
+      - name: Verify full source proof transport
+        run: |
+          test "$(git rev-parse HEAD)" = "a23d69b4c83ab5f4beb9c82882cb09e0b979acd0"
+          python3 -m unittest discover -s tests -p test_code_source_promotion.py -v
+          bash plugins/review-council/tests/run-tests.sh evidence_verification_delta_capacity
