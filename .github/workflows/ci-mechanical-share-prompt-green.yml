@@ -1,0 +1,25 @@
+name: Mechanical share prompt qualification
+on:
+  push:
+    branches: [ci/mechanical-share-prompt-green-20261211]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e8e02cba420118ec287f226baf073955f6d2b426
+          persist-credentials: false
+      - name: Validate exact code proofs and mechanical share prompts
+        run: |
+          test "$(git rev-parse HEAD)" = "e8e02cba420118ec287f226baf073955f6d2b426"
+          python3 -m unittest discover -s tests -p test_code_source_promotion.py -v
+      - name: Validate evidence prompt contracts
+        run: bash plugins/review-council/tests/run-tests.sh prompt_evidence_contract
+      - name: Validate panel prompts
+        run: bash plugins/review-council/tests/run-tests.sh prompt_panel
