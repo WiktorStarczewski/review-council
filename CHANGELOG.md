@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.0
+
+- Ground review findings in reachable behavior, concrete maintenance costs, and the smallest complete fix.
+- Give Codex one bounded turn in the same review to verify missing citations before the final audit.
+- Carry forward audited proof for independent, unchanged fix-plan clusters when the frozen source and scope still match.
+
 ## 0.10.23
 
 - Repair a failed assignment against its frozen PR revision while other reviewers finish.
