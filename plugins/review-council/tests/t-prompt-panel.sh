@@ -421,3 +421,29 @@ PY_SCOPE
       "$(grep -Fc 'Cite the scoped cause in the frozen source' "$prompt")" 0
   )
 }
+
+test_prompt_lenses_require_concrete_review_cases() {
+  ( local R="$T/concrete-review-root" S="$T/concrete-review-session" TSV="$T/concrete-review.tsv"
+    panel_prompt_fixture "$R" "$S" "$TSV" || return
+    local manifest prompt
+    manifest=$(REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1 --phase discovery) || return
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1 sol simplicity check --evidence "$manifest") || return
+    assert_grep "simplicity traces the real consumer" "$prompt" 'Trace the real consumer through the changed behavior'
+    assert_grep "simplicity asks for concrete impact" "$prompt" 'a reachable failure or concrete maintenance cost'
+    assert_grep "simplicity asks for a complete small fix" "$prompt" 'the smallest change that preserves the contract and covers every affected caller'
+    assert_grep "simplicity retains pinned dependency checks" "$prompt" 'open the pinned dependency source'
+    assert_grep "simplicity retains released-data protection" "$prompt" 'Unreleased history'
+    assert_grep "simplicity retains exact citation coverage" "$prompt" 'an audited original source range'
+    assert_grep "simplicity retains structured output" "$prompt" 'Return only the JSON object'
+
+    manifest=$(panel_prompt_prepare "$S" 2 risk) || return
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 2 sol correctness-boundaries check --evidence "$manifest") || return
+    assert_grep "correctness connects a reachable failure to an affected consumer" "$prompt" 'name the reachable failure and the caller or user it affects'
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 2 terra security-state-api check --evidence "$manifest") || return
+    assert_grep "security connects the changed trust boundary to a real effect" "$prompt" 'who can reach the boundary and what changes for them or their data'
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 2 opus concurrency-resources-performance check --evidence "$manifest") || return
+    assert_grep "concurrency specifies the ordering or expected workload" "$prompt" 'name the event ordering or workload that triggers the problem'
+    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 2 sonnet tests-observability-maintenance-regression check --evidence "$manifest") || return
+    assert_grep "test findings describe a behavioral assertion" "$prompt" 'name the assertion that would fail if the behavior broke'
+  )
+}

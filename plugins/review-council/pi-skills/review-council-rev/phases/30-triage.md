@@ -166,7 +166,7 @@ For an initialized PR scope, later review-owned commits or dirty fixes require t
 
 For explicit PR progression, commit all final fixes before preparing final verification. The declared local HEAD and clean tree must be the exact published HEAD and tree. A later commit, even with the same tree, requires fresh final verification rather than rebinding an old record.
 
-An explicitly authorized fresh full plan generation for the same code round uses
+A revised plan generation for the same code round uses
 `<N>p2`, then `<N>p3` and upward. Use that exact label for state registration,
 preparation, rendering and launch, preserving every earlier generation. Record its
 full roster with `rev-state.sh` before launch. A failed assignment in `<N>p2` uses
@@ -177,6 +177,14 @@ round, even after restoring `round=<N>`. Older completion or skip evidence canno
 bypass a newer pending generation. New root suffixes start at 2 without leading
 zeros; legacy replacement spellings such as `<N>px02` remain accepted. Differently
 spelled roots tied at the newest generation are ambiguous and refuse the fix gate.
+For an enforced one-seat plan, preparation reuses an immediately preceding
+verified cluster only when the frozen source, plan section, bounded search
+and scope match. Give independent clusters an `Interacts with: none.` field
+only when their rules are independent. Shared dependencies, ambiguous prior
+objections, and changes to common plan terms restore full review. The fresh
+seat sees the whole plan and patch, and verifies the affected clusters.
+Pass `--full-plan-review` to prepare an explicitly requested full generation,
+or when a shortened review raises concerns that require a full reread.
 Original manifests, prompts, plan hashes and sibling results remain unchanged;
 children still require a failed or stale original assignment and successful
 current-plan-hash evidence.

@@ -151,7 +151,7 @@ def plan_assignment_has_hard_audit_failure(label, seat):
             and audit.get('status') == 'invalid' and audit.get('evidence_scoped') is True)
 
 
-def plan_assignment_completed(label, seat, manifest=None, current_sha=None):
+def plan_assignment_completed(label, seat, manifest=None, current_sha=None, verify=False):
     manifest = manifest if manifest is not None else plan_manifest(label)
     current_sha = current_sha if current_sha is not None else current_plan_sha()
     if (manifest is None or current_sha is None
@@ -170,7 +170,21 @@ def plan_assignment_completed(label, seat, manifest=None, current_sha=None):
             result = json.load(f)
     except (OSError, UnicodeError, json.JSONDecodeError):
         return False
-    return isinstance(result, dict) and not str(result.get('summary', '')).startswith('INCOMPLETE PROOF')
+    if not isinstance(result, dict) or str(result.get('summary', '')).startswith('INCOMPLETE PROOF'):
+        return False
+    reuse = manifest['plan'].get('reuse')
+    if verify or reuse:
+        findings = result.get('findings')
+        if reuse and (not isinstance(findings, list) or any(
+                not isinstance(finding, dict) or finding.get('severity') != 'P3'
+                for finding in findings)):
+            return False
+        command = [sys.executable, os.environ['REV_STATE_EVIDENCE'], 'verify-panel', session, label]
+        return subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+    if manifest.get('schema_version') == 4 and len(manifest['assignments']) == 1:
+        return manifest['assignments'][seat].get('plan_clusters') == [
+            row.get('id') for row in manifest['plan'].get('clusters', []) if isinstance(row, dict)]
+    return True
 
 
 def plan_completed(label):
@@ -391,7 +405,8 @@ def plan_assignment_failures(label):
             original_terminal_failure = (original_terminal_failure
                                           or plan_assignment_terminal_failure(
                                               label, seat, child_seat))
-            if plan_assignment_completed(child, child_seat, child_manifest, current_sha):
+            if plan_assignment_completed(child, child_seat, child_manifest, current_sha,
+                                         verify=bool(manifest['plan'].get('reuse'))):
                 child_success = True
             elif not plan_assignment_terminal_failure(child, child_seat):
                 return None
@@ -463,7 +478,8 @@ def plan_skipped(label):
     manifest = plan_manifest(label)
     current_sha = current_plan_sha()
     return (recorded and manifest is not None and current_sha is not None
-            and manifest['plan'].get('sha256') == current_sha)
+            and manifest['plan'].get('sha256') == current_sha
+            and not manifest['plan'].get('reuse'))
 
 
 if {'open.P0', 'open.P1', 'open.P2'} <= assigned:

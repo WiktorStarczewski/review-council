@@ -724,19 +724,22 @@ def exact_stage_turn(turn, reads, root, session, audit):
     return total <= PROOF_TURN_BYTES
 
 
-def replayed_audit(raw, prompt, root, session, seat, deps, audit, cache=None):
-    """The post-run audit replayed over the stream so far with no findings: its result, its
+def replayed_audit(raw, prompt, root, session, seat, deps, audit, cache=None, candidate=None):
+    """The post-run audit replayed over the stream so far: its result, its
     violations, and its progress (the reads it misses in protocol order, whether they can still
     be read, and its fatal codes)."""
     progress = {}
     with tempfile.TemporaryDirectory(prefix='codex-stage-audit-') as directory:
-        result = Path(directory) / 'result.json'
-        result.write_text('{"findings":[]}\n', encoding='utf-8')
+        result = candidate
+        if result is None:
+            result = Path(directory) / 'result.json'
+            result.write_text('{"findings":[]}\n', encoding='utf-8')
         with contextlib.redirect_stdout(sys.stderr):
             assessment, unique = audit.assessed(argparse.Namespace(
                 adapter='codex', raw=str(raw), prompt=str(prompt), root=str(root),
                 session=str(session), seat=seat, deps=deps, result=str(result),
                 out=str(Path(directory) / 'audit.json'),
+                citation_repair=candidate is not None,
                 evidence_cache=None if cache is None else str(cache)), progress)
     return assessment, unique, progress
 
@@ -810,6 +813,35 @@ def review_gaps(raw, prompt, root, session, seat, deps=None, cache=None):
     if any(item in indexes for item in progress.get('missing') or []):
         step += ' Read the evidence navigation index first, and original source in a later turn.'
     return step
+
+
+def citation_repair_prompt(raw, prompt, root, session, seat, deps, candidate, budget, cache):
+    audit = read_audit_module()
+    _, _, progress = replayed_audit(raw, prompt, Path(root).resolve(), Path(session).resolve(),
+                                    seat, deps, audit, cache=cache, candidate=candidate)
+    commands = progress.get('citation_repair', [])
+    if not 0 < len(commands) <= min(budget, 2):
+        return ''
+    return '\n'.join([
+        'Citation repair: the final audit found uncredited source citations in the preceding JSON.',
+        'Run each of these exact commands once in this turn. Use no other tools or source ranges.',
+        *(f'Read exactly: {command}' for command in commands),
+        'Reconsider the provisional findings using these reads. Drop unsupported findings and '
+        'return the final findings JSON in the original schema without adding new findings.',
+    ])
+
+
+def exact_citation_repair_turn(turn, prompt, root, session):
+    calls, visible_bytes, expansions = turn_stats(turn, root, session)
+    commands = [line.removeprefix('Read exactly: ')
+                for line in Path(prompt).read_text(encoding='utf-8').splitlines()
+                if line.startswith('Read exactly: ')]
+    if not 0 < len(commands) == calls == expansions or visible_bytes > OUTPUT_BYTES:
+        return False
+    audit = read_audit_module()
+    rows = sorted(codex_call_rows(turn, audit).values(), key=lambda row: row['order'])
+    return all(row['success'] and audit.unwrap_shell(row['command']) == command
+               for row, command in zip(rows, commands))
 
 
 def audit_credited_reads(plan, raw, prompt, root, session, seat, deps, audit, cache=None):
@@ -956,6 +988,9 @@ def main():
     parser.add_argument('--turn-stats')
     parser.add_argument('--turn-refusal')
     parser.add_argument('--review-gaps')
+    parser.add_argument('--citation-repair')
+    parser.add_argument('--citation-repair-turn')
+    parser.add_argument('--evidence-cache')
     parser.add_argument('--voided-ranges')
     parser.add_argument('--root')
     parser.add_argument('--session')
@@ -1061,6 +1096,22 @@ def main():
             print('codex proof staging: ' + str(error), file=sys.stderr)
             return 1
         return 0
+    if args.citation_repair:
+        try:
+            print(citation_repair_prompt(args.raw, args.prompt, args.root, args.session,
+                                         args.seat, args.deps, args.citation_repair,
+                                         int(args.budget), args.evidence_cache), end='')
+        except (OSError, UnicodeError, StageError, KeyError, TypeError, ValueError) as error:
+            print('codex proof staging: ' + str(error), file=sys.stderr)
+            return 1
+        return 0
+    if args.citation_repair_turn:
+        try:
+            return 0 if exact_citation_repair_turn(args.turn, args.citation_repair_turn,
+                                                   args.root, args.session) else 2
+        except (OSError, UnicodeError, StageError, KeyError, TypeError, ValueError) as error:
+            print('codex proof staging: ' + str(error), file=sys.stderr)
+            return 1
     if args.voided_ranges:
         try:
             if not args.prompt or not args.root or not args.session:

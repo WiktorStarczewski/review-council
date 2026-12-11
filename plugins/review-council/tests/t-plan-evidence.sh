@@ -1934,13 +1934,16 @@ test_plan_single_seat_panel_certifies() {
     printf 'export function helper() { return 1; }\n' > "$R/src/helper.ts"
     printf 'import { helper } from "./helper";\nexport function runService() { return helper(); }\n' > "$R/src/service.ts"
     printf 'import { runService } from "../src/service";\ntest("service", () => runService());\n' > "$R/tests/service.test.ts"
+    printf 'export const siblingLimit = 1;\n' > "$R/src/sibling.ts"
+    printf 'import { siblingLimit } from "../src/sibling";\ntest("limit", () => siblingLimit);\n' > "$R/tests/sibling.test.ts"
     git -C "$R" add . && git -C "$R" commit -qm "single plan base"
     local base; base=$(git -C "$R" rev-parse HEAD)
     replace_literal "$R/src/helper.ts" 'return 1' 'return 2' || return
     replace_literal "$R/src/service.ts" 'helper();' 'helper() + 1;' || return
+    replace_literal "$R/src/sibling.ts" ' = 1;' ' = 2;' || return
     printf "REV_BASE='%s'\nREV_BRANCH='feature'\nREV_DEFAULT='main'\nREV_ROOT='%s'\nREV_SCOPE='branch'\n" \
       "$base" "$R" > "$S/scope.env"
-    printf '%s\n' src/helper.ts src/service.ts > "$S/files.txt"; : > "$S/untracked.txt"
+    printf '%s\n' src/helper.ts src/service.ts src/sibling.ts > "$S/files.txt"; : > "$S/untracked.txt"
     printf '%s\n' '{"seats":[{"seat":"sol","adapter":"codex"},{"seat":"terra","adapter":"codex"},{"seat":"opus","adapter":"claude"},{"seat":"sonnet","adapter":"claude"}]}' > "$S/roster.json"
     cat > "$S/fix-plan.md" <<'EOF'
 ## C-01 - keep service results stable
@@ -1948,8 +1951,17 @@ Findings: F-001 (P1)
 Rule: Wait 600 ms, then 3 s, before client.sync; keep try/catch around onStage('submitting')/markSubmitting.
 Sites: src/service.ts:1-2, src/helper.ts:1 (found by: grep --exclude-dir=.git --null -r -n -- 'helper' .)
 Must not: Change unrelated exports.
+Interacts with: none.
 Test: tests/service.test.ts:1-2 - client.sync after 600 ms skips try/catch in onStage(a)/b (fails today).
 Prediction: reverting the guard fails tests/service.test.ts at "client.sync after 600 ms skips try/catch in onStage(a)/b", because the retry fires again after the parking await.
+
+## C-02 - enforce the sibling limit
+Findings: F-002 (P1)
+Rule: Check the sibling limit at entry.
+Sites: src/sibling.ts:1 (found by: grep --exclude-dir=.git --null -r -n -- 'siblingLimit' .)
+Interacts with: none.
+Test: tests/sibling.test.ts:2 - checks the limit.
+Prediction: reverting the entry check fails the assertion "limit" by accepting a value above the limit.
 EOF
     local hash manifest
     hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
@@ -1967,7 +1979,7 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert list(m['assignments']) == ['sol'], m['assignments']
 sol = m['assignments']['sol']
-assert sol['scope'] == 'full' and sol['plan_clusters'] == ['C-01'] and sol['delta_clusters'] == []
+assert sol['scope'] == 'full' and sol['plan_clusters'] == ['C-01', 'C-02'] and sol['delta_clusters'] == []
 assert m['mechanical_owner'] == 'sol' and m['components']
 assert all(component['specialists'] == [] for component in m['components'])
 assert sol['components'] == [component['id'] for component in m['components']]
@@ -1976,15 +1988,22 @@ assert [row['token'] for row in m['plan']['clusters'][0]['paths']] == [
     'src/service.ts', 'src/helper.ts', 'tests/service.test.ts']
 PY
     assert_eq "one-seat plan evidence routes every cluster to the completeness seat" "$?" 0
-    local prompt
-    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1p sol plan-completeness plan \
-      --plan "$S/r1p-plan.md" --evidence "$manifest") || return
-    printf '%s\n' '{"summary":"checked","findings":[]}' > "$S/r1p-sol.json"
-    printf '0\n' > "$S/r1p-sol.exit"
-    python3 - "$manifest" "$S/r1p-sol.stream.ndjson" "$R" "$SCRIPTS/rev-evidence.py" <<'PY'
+    seal_test_plan() {
+      local label="$1" prepared="$2" prompt
+      prompt=$("$SCRIPTS/rev-prompt.sh" "$S" "$label" sol plan-completeness plan \
+        --plan "$S/r$label-plan.md" --evidence "$prepared") || return
+      if [ "${3:-}" = P3 ]; then
+        printf '{"summary":"checked","findings":[{"severity":"P3","file":"r%s-plan.md","line_start":1,"line_end":1,"claim":"Heading could be shorter","evidence":"The heading describes the service rule.","suggested_fix":"Optional wording only.","confidence":1}]}\n' \
+          "$label" > "$S/r$label-sol.json"
+      else
+        printf '%s\n' '{"summary":"checked","findings":[]}' > "$S/r$label-sol.json"
+      fi
+      printf '0\n' > "$S/r$label-sol.exit"
+      python3 - "$prepared" "$S/r$label-sol.stream.ndjson" "$R" "$SCRIPTS/rev-evidence.py" <<'PY'
 import hashlib, importlib.util, json, pathlib, re, shlex, sys
 m = json.load(open(sys.argv[1])); out = pathlib.Path(sys.argv[2]); root = pathlib.Path(sys.argv[3])
 session = pathlib.Path(sys.argv[1]).parent; assignment = m['assignments']['sol']; events = []
+prefix = 'r' + m['label']
 def call(identity, path, output, command=None):
     command = command or 'cat -- ' + str(path)
     events.extend([
@@ -2008,9 +2027,9 @@ for index, row in enumerate(context['required_source_ranges'], 1):
     for segment in row['segments']:
         path = session / segment['artifact']
         call('segment-%d-%d' % (index, segment['index']), path, path.read_text())
-index = session / 'r1p-evidence.md'; call('evidence-index', index, index.read_text())
+index = session / (prefix + '-evidence.md'); call('evidence-index', index, index.read_text())
 if context['source_read_required']:
-    prompt = (session / 'r1p-sol.prompt.md').read_text()
+    prompt = (session / (prefix + '-sol.prompt.md')).read_text()
     target = re.search(r'^Required post-index original-source target: (.+):(\d+)-(\d+) '
                        r'tree (\w+) blob (\w+) content SHA-256 (\w+) reasons ', prompt, re.M)
     assert target
@@ -2030,12 +2049,14 @@ if context['source_read_required']:
              + ' | ' + shlex.join(['sed', '-n', f'{first},{last}p']))
 out.write_text(''.join(json.dumps(event) + '\n' for event in events))
 PY
-    python3 "$SCRIPTS/lib/review-read-audit.py" audit --adapter codex \
-      --raw "$S/r1p-sol.stream.ndjson" --prompt "$prompt" --root "$R" --session "$S" \
-      --out "$S/r1p-sol.read-audit.json" >/dev/null || return
+      python3 "$SCRIPTS/lib/review-read-audit.py" audit --adapter codex \
+        --raw "$S/r$label-sol.stream.ndjson" --prompt "$prompt" --root "$R" --session "$S" \
+        --out "$S/r$label-sol.read-audit.json" >/dev/null || return
+    }
+    seal_test_plan 1p "$manifest" || return
     assert_exit "one-seat plan prompt authorizes exactly its manifest artifacts" 0 \
       python3 "$SCRIPTS/lib/review-read-audit.py" validate-prompt \
-        --root "$R" --session "$S" --manifest "$manifest" --seat sol --prompt "$prompt"
+        --root "$R" --session "$S" --manifest "$manifest" --seat sol --prompt "$S/r1p-sol.prompt.md"
     python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p > "$T/plan-single-verify.out" \
       2> "$T/plan-single-verify.err"
     assert_eq "verify-panel certifies a one-seat plan panel" "$?" 0
@@ -2054,6 +2075,93 @@ assert profile['valid_manifests'] == 1 and not profile['invalid_manifests'], pro
 assert profile['plan_specialist_patch_words'] == 0, profile
 PY
     assert_eq "profile reads a one-seat plan manifest" "$?" 0
+
+    replace_literal "$S/fix-plan.md" 'Check the sibling limit at entry.' 'Check the sibling limit before the result leaves the function.' || return
+    hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+    local revised
+    revised=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p2 \
+      --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+      --full-seat sol --assignment sol=plan-completeness) || return
+    python3 - "$revised" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['assignments']['sol']['plan_clusters'] == ['C-02'], m['assignments']['sol']['plan_clusters']
+PY
+    assert_eq "the revised plan requires fresh source proof only for its edited cluster" "$?" 0
+    seal_test_plan 1p2 "$revised" || return
+    assert_grep "the revised prompt names its reused cluster" "$S/r1p2-sol.prompt.md" 'Prior audited cluster proof: C-01'
+    assert_nogrep "the revised prompt omits the carried cluster's required search" "$S/r1p2-sol.prompt.md" 'Prepared cluster sibling search: C-01'
+    assert_exit "the revised plan certifies with valid predecessor and current audits" 0 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    "$SCRIPTS/rev-state.sh" "$S" phase=triage round=1 open.P0=0 open.P1=2 open.P2=0 >/dev/null || return
+    "$SCRIPTS/rev-state.sh" "$S" phase=plan round=1p 'seats=["sol"]' >/dev/null || return
+    "$SCRIPTS/rev-state.sh" "$S" phase=plan round=1p2 'seats=["sol"]' >/dev/null || return
+    assert_exit "the fix gate accepts a fully verified shortened revision" 0 \
+      "$SCRIPTS/rev-state.sh" "$S" phase=fix
+    cp "$S/r1p-sol.read-audit.json" "$T/plan-single-prior-audit.json"
+    printf '\n' >> "$S/r1p-sol.read-audit.json"
+    assert_exit "changing an inherited audit invalidates the shortened plan" 2 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    assert_exit "the fix gate refuses stale inherited proof despite the current successful exit" 2 \
+      "$SCRIPTS/rev-state.sh" "$S" phase=fix
+    cp "$T/plan-single-prior-audit.json" "$S/r1p-sol.read-audit.json"
+
+    replace_literal "$R/src/sibling.ts" ' = 2;' ' = 3;' || return
+    assert_exit "changing the frozen source invalidates the shortened plan" 2 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    replace_literal "$R/src/sibling.ts" ' = 3;' ' = 2;' || return
+    local reason full
+    for reason in 'a changed common invariant' 'a continued interaction field' \
+                  'another cluster ID in the rule' 'another cluster path in the prediction'; do
+      cp "$S/r1p2-plan.md" "$S/fix-plan.md"
+      case "$reason" in
+        'a changed common invariant')
+          replace_literal "$S/fix-plan.md" '## C-01' $'Shared invariant: use one shared check.\n\n## C-01' || return
+          replace_literal "$S/fix-plan.md" 'before the result leaves the function' 'before returning' || return
+          ;;
+        'a continued interaction field')
+          replace_literal "$S/fix-plan.md" $'Interacts with: none.\nTest: tests/sibling.test.ts:2' \
+            $'Interacts with: none.\n    Wait for the shared dependency before applying this cluster.\nTest: tests/sibling.test.ts:2' || return
+          ;;
+        'another cluster ID in the rule')
+          replace_literal "$S/fix-plan.md" 'before the result leaves the function' 'after C-01 applies its rule' || return
+          ;;
+        'another cluster path in the prediction')
+          replace_literal "$S/fix-plan.md" 'by accepting a value above the limit.' \
+            'because the assertion in tests/service.test.ts observes a value above the limit.' || return
+          ;;
+      esac
+      hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+      full=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p3 \
+        --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+        --full-seat sol --assignment sol=plan-completeness) || return
+      python3 - "$full" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['assignments']['sol']['plan_clusters'] == ['C-01', 'C-02'], m['assignments']['sol']['plan_clusters']
+assert 'reuse' not in m['plan']
+PY
+      assert_eq "$reason restores full plan review" "$?" 0
+    done
+
+    cp "$S/r1p2-plan.md" "$S/fix-plan.md"
+    seal_test_plan 1p2 "$revised" P3 || return
+    assert_exit "the shortened plan authenticates with an inline P3 finding" 0 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    assert_exit "a P3 finding on a shortened plan does not block the fix gate" 0 \
+      "$SCRIPTS/rev-state.sh" "$S" phase=fix
+    replace_literal "$S/fix-plan.md" 'before the result leaves the function' 'before returning' || return
+    hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+    full=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p3 \
+      --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+      --full-seat sol --assignment sol=plan-completeness) || return
+    python3 - "$full" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['assignments']['sol']['plan_clusters'] == ['C-02'], m['assignments']['sol']['plan_clusters']
+assert m['plan']['reuse']['clusters'] == ['C-01']
+PY
+    assert_eq "an earlier P3 wording finding does not force full plan review" "$?" 0
   )
 }
 
