@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.21
+
+- Reuse compact snapshot navigation for large verification assignments while preserving every source range and proof.
+- Store repeated source-range digests once so complete evidence fits within the existing manifest limit.
+
 ## 0.10.20
 
 - Stop retrying Claude reviews when the provider reports a terminal subscription payment failure.
