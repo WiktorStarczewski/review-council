@@ -215,6 +215,7 @@ if seats_out:
 done = sum(': done ' in prefix for prefix, _ in seats_out)
 running = [(prefix, action) for prefix, action in seats_out if ': running ' in prefix]
 pending = sum(': pending' in prefix for prefix, _ in seats_out)
+unavailable = sum(': process status unavailable' in prefix for prefix, _ in seats_out)
 failed = sum(any(marker in prefix for marker in (
     ': failed ', ': invalid SDK proof', ': missing result', ': invalid result',
     ': incomplete proof', ': interrupted', ': semantic rejection',
@@ -233,6 +234,8 @@ if pending:
     story.append(f"{pending} reviewer seat{'s are' if pending != 1 else ' is'} waiting to start.")
 if dropped_count:
     story.append(f"{dropped_count} reviewer seat{'s were' if dropped_count != 1 else ' was'} dropped.")
+if unavailable:
+    story.append(f"Process status is unavailable for {unavailable} reviewer seat{'s' if unavailable != 1 else ''}.")
 if failed:
     story.append(f"{failed} reviewer seat{'s have' if failed != 1 else ' has'} failed or returned invalid proof.")
 if phase in ('setup', 'discovery', 'fan-out', 'collect') and done:

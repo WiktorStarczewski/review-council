@@ -249,5 +249,56 @@ class CodexStageStepCacheTests(unittest.TestCase):
         self.assertEqual(calls, 1, f'{len(repairs)} slow steps validated the evidence {calls} times')
 
 
+    def test_codex_review_gaps_reuses_the_warmed_attempt_cache(self):
+        stages = load(HELPER)
+        audit = stages.read_audit_module()
+        counter = CountedValidation(audit._load_evidence_module())
+        stage_dir = Path(tempfile.mkdtemp(dir=self.base))
+        subprocess.run([sys.executable, str(HELPER), '--prompt', str(self.prompt), '--seat', SEAT,
+                        '--model', MODEL, '--stage-dir', str(stage_dir)], check=True,
+                       capture_output=True, text=True)
+        seat = InProcessSeat(stages, self.root, self.session, self.prompt, stage_dir)
+        while (step := seat.step())[0] == 'run':
+            seat.run(reads(step[1]))
+        self.assertEqual(step, ['done'])
+        args = ['--prompt', str(self.prompt), '--root', str(self.root), '--session', str(self.session)]
+        warm = subprocess.run([sys.executable, str(HELPER), '--warm-evidence', str(stage_dir), *args],
+                              check=True, capture_output=True, text=True)
+        self.assertTrue((stage_dir / stages.EVIDENCE_CACHE).is_file(), warm.stderr)
+
+        def gap(*options):
+            stdout = io.StringIO()
+            with patch.object(stages, 'read_audit_module', lambda: audit), \
+                    patch.object(audit._load_evidence_module(), 'validated_manifest', counter), \
+                    patch.object(sys, 'argv', [str(HELPER), '--review-gaps', str(seat.raw),
+                                              '--seat', SEAT, *args, *options]), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(stages.main(), 0)
+            return stdout.getvalue().strip()
+
+        started = time.perf_counter()
+        uncached = [gap() for _ in range(2)]
+        cold_seconds = time.perf_counter() - started
+        self.assertEqual(counter.calls, 2)
+        self.assertIn('the exact required original-source target', uncached[0])
+        self.assertEqual(uncached[0], uncached[1])
+        counter.calls = 0
+        started = time.perf_counter()
+        cached = [gap('--stage-dir', str(stage_dir)) for _ in range(2)]
+        warm_seconds = time.perf_counter() - started
+        print(f'Codex review gaps, two replays: cold {cold_seconds:.3f}s, warm {warm_seconds:.3f}s; '
+              f'warm validations {counter.calls}')
+        self.assertEqual(cached, uncached)
+        self.assertEqual(counter.calls, 0, 'the ready gate repeated warmed manifest validation')
+
+        roster = self.session / 'roster.json'
+        original = roster.read_bytes()
+        self.addCleanup(roster.write_bytes, original)
+        roster.write_bytes(original + b' ')
+        self.assertEqual(gap('--stage-dir', str(stage_dir)), '')
+        self.assertEqual(counter.calls, 1, 'a changed input must invalidate the ready gate cache')
+        self.assertEqual(gap(), '')
+
+
 if __name__ == '__main__':
     unittest.main()

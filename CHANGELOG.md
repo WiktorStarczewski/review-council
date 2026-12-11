@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.24
+
+- Report an unavailable process lookup without marking the reviewer interrupted.
+- Reuse validated Codex evidence during gap checks before the final proof audit.
+
 ## 0.10.23
 
 - Repair a failed assignment against its frozen PR revision while other reviewers finish.
