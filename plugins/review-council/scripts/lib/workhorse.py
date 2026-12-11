@@ -50,6 +50,7 @@ CURSOR_BLOCK = re.compile(
     r'payment required|spend limit|rate_limit|usage_limit|hit_hard_limit',
     re.IGNORECASE)
 SHARE_SEAT = re.compile(r'(.+)-s([1-9][0-9]*)')
+PANEL_LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
 CLUSTER_ID = re.compile(r'^C-[A-Za-z0-9][A-Za-z0-9-]*$')
 ABSENT_KEYS = {'version', 'host', 'family', 'available', 'reason'}
 SELECTED_KEYS = ABSENT_KEYS | {'lab', 'seat', 'adapter', 'model', 'effort'}
@@ -311,6 +312,38 @@ def roster_family(row):
     return None
 
 
+def replacement_executor_row(manifest):
+    row = manifest.get('replacement_executor')
+    if row is None:
+        return None
+    required = {'seat', 'family', 'adapter', 'model', 'effort', 'extra'}
+    assignments = manifest.get('assignments')
+    if (manifest.get('phase') != 'repair' or not isinstance(row, dict)
+            or set(row) != required or not isinstance(assignments, dict)
+            or len(assignments) != 1):
+        raise ValueError('invalid replacement executor')
+    seat = next(iter(assignments))
+    assignment = assignments[seat]
+    family = row.get('family')
+    model = row.get('model')
+    effort = row.get('effort')
+    agy_host = os.environ.get('REVIEW_COUNCIL_HOST') == 'agy'
+    allowed_chain = AGY_CHAIN if agy_host else CHAIN
+    allowed_adapters = ('codex', 'claude', 'agy') if agy_host else ('codex', 'claude')
+    if (row.get('seat') != seat
+            or family is not None and family not in allowed_chain
+            or not isinstance(row.get('adapter'), str)
+            or (model is not None and (not isinstance(model, str) or not model))
+            or (effort is not None and (not isinstance(effort, str) or not effort))
+            or (family is not None and (model is None or effort is None))
+            or row.get('extra') is not False or not isinstance(assignment, dict)
+            or assignment.get('adapter') != row.get('adapter')
+            or row.get('adapter') not in allowed_adapters
+            or roster_family(row) != family):
+        raise ValueError('replacement executor does not match its assignment')
+    return dict(row)
+
+
 def family_context_budget(adapter, model):
     """Pre-review context tokens a seat on this family may fill, or None when its window is unknown.
 
@@ -330,15 +363,19 @@ def _recorded_files(session, pattern):
     return [path for _, path in sorted(found, key=lambda row: row[0], reverse=True)]
 
 
-def failed_assignment_load(session, seat):
-    """Recorded load of a failed assignment: any of `tokens`, `reads` and `target`.
+def failed_assignment_load(session, seat, panel=None):
+    """Use the failed panel's manifest and refusal for reads and projected context.
 
-    The newest manifest that registers the seat supplies its repository reads. The seat's own
-    capacity refusal, the only record of a projected context, supplies its tokens. Unreadable
-    or absent records constrain nothing.
+    A caller without a panel still uses the newest records for that seat.
+    Unreadable or absent records constrain nothing.
     """
+    session = Path(session)
+    if panel is None:
+        manifests = _recorded_files(session, 'r*-evidence.manifest.json')
+    else:
+        manifests = (session / f'r{panel}-evidence.manifest.json',)
     load = {}
-    for path in _recorded_files(session, 'r*-evidence.manifest.json'):
+    for path in manifests:
         try:
             manifest = json.loads(path.read_text(encoding='utf-8'))
             row = manifest['task_capacity']['seats'][seat]
@@ -350,9 +387,15 @@ def failed_assignment_load(session, seat):
             load['reads'] = row['mandatory_repository_reads']
             load['target'] = row.get('repository_source_target')
         break
-    name = re.compile(r'r[A-Za-z0-9._]+-' + re.escape(seat) + r'\.capacity-refusal')
+    if panel is not None:
+        prompt = session / f'r{panel}-{seat}.prompt.md'
+        refusal = _attempt_module().capacity_refusal(session, panel, seat, prompt)
+        if refusal is not None:
+            load['tokens'] = refusal['projected_tokens']
+        return load
+    refusal_name = re.compile(r'r[A-Za-z0-9._]+-' + re.escape(seat) + r'\.capacity-refusal')
     for path in _recorded_files(session, 'r*-' + seat + '.capacity-refusal'):
-        if not name.fullmatch(path.name):
+        if not refusal_name.fullmatch(path.name):
             continue
         try:
             tokens = json.loads(path.read_text(encoding='utf-8'))['projected_tokens']
@@ -500,12 +543,16 @@ def escalation_override(session, family, host=None):
     return target
 
 
-def record_quota_disabled_escalation(session, panel, failed_seat, replacement_seat):
+def _attempt_module():
     attempt_path = Path(__file__).resolve().with_name('rev-attempt.py')
     spec = importlib.util.spec_from_file_location('rev_attempt_for_escalation', attempt_path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.record_quota_disabled_escalation(
+    return module
+
+
+def record_quota_disabled_escalation(session, panel, failed_seat, replacement_seat):
+    return _attempt_module().record_quota_disabled_escalation(
         Path(session), panel, failed_seat, replacement_seat)
 
 
@@ -519,19 +566,32 @@ def escalate(session, seat, panel=None):
     session = Path(session)
     document = _roster_document(session / 'roster.json')
     rows = [row for row in document.get('seats') or [] if isinstance(row, dict)]
-    matched = next((row for row in rows if row.get('seat') == seat), None)
-    if matched is None:
-        prior = read_escalation(session / 'escalation.json')
-        if prior is not None and prior.get('seat') == seat:
-            matched = prior
-    if matched is None and panel and SHARE_SEAT.fullmatch(seat):
-        manifest = session / f'r{panel}-evidence.manifest.json'
-        if Path(panel).name != panel:
+    panel_record = {}
+    if panel is not None:
+        if not PANEL_LABEL.fullmatch(panel):
             raise ValueError('invalid failed panel label')
-        panel_record = json.loads(manifest.read_text(encoding='utf-8'))
-        owner = SHARE_SEAT.fullmatch(seat).group(1)
-        if seat in panel_record.get('shares', {}).get(owner, {}).get('seats', []):
-            matched = lookup_launch(session / 'roster.json', seat)
+        manifest = session / f'r{panel}-evidence.manifest.json'
+        if manifest.is_file():
+            panel_record = json.loads(manifest.read_text(encoding='utf-8'))
+            if not isinstance(panel_record, dict):
+                raise ValueError('invalid failed panel manifest')
+    matched = replacement_executor_row(panel_record)
+    if matched is not None:
+        if panel_record.get('label') != panel:
+            raise ValueError('invalid failed panel manifest')
+        if matched['seat'] != seat:
+            raise ValueError('no seat %s on failed panel %s' % (seat, panel))
+    else:
+        matched = next((row for row in rows if row.get('seat') == seat), None)
+        if matched is None:
+            prior = read_escalation(session / 'escalation.json')
+            if prior is not None and prior.get('seat') == seat:
+                matched = prior
+        share = SHARE_SEAT.fullmatch(seat)
+        if matched is None and share:
+            owner = share.group(1)
+            if seat in panel_record.get('shares', {}).get(owner, {}).get('seats', []):
+                matched = lookup_launch(session / 'roster.json', seat)
     if matched is None:
         raise ValueError('no seat %s' % seat)
     family = roster_family(matched)
@@ -548,7 +608,7 @@ def escalate(session, seat, panel=None):
             host = record_host
     _chosen, candidates = _candidates(host, include_cursor=False)
     target_family = escalation_override(session, family, host=host)
-    load = failed_assignment_load(session, seat)
+    load = failed_assignment_load(session, seat, panel)
     skipped = []
 
     def holds(adapter, model):

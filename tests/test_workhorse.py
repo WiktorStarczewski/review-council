@@ -1,4 +1,5 @@
 """Workhorse selection never calls a model."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,15 @@ def load():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def write_capacity_refusal(prompt, tokens):
+    refusal = prompt.with_name(prompt.name.removesuffix('.prompt.md') + '.capacity-refusal')
+    refusal.write_text(json.dumps({
+        'schema_version': 1, 'prompt_sha256': hashlib.sha256(prompt.read_bytes()).hexdigest(),
+        'projected_tokens': tokens, 'budget_tokens': tokens - 1,
+    }))
+    return refusal
 
 
 class WorkhorseTests(unittest.TestCase):
@@ -197,6 +207,64 @@ class WorkhorseTests(unittest.TestCase):
             self.workhorse._candidates = original
             self.workhorse.record_quota_disabled_escalation = original_quota
         self.assertEqual(seen, [(session, '4', seat, 'escalate-sonnet')])
+
+    def test_escalate_uses_frozen_repair_executor_and_load_from_the_failed_panel(self):
+        session = Path(self.temp.name)
+        seat = 'escalate-sol'
+        (session / 'roster.json').write_text(json.dumps({'seats': []}))
+        sol = {'seat': seat, 'family': 'sol', 'adapter': 'codex', 'model': 'gpt-6.2-sol',
+               'effort': 'high', 'extra': False}
+        sonnet = {'seat': 'escalate-sonnet', 'family': 'sonnet', 'adapter': 'claude',
+                  'model': 'sonnet', 'effort': 'high', 'extra': False}
+        opus = {'adapter': 'claude', 'model': 'opus', 'effort': 'high', 'lab': 'anthropic'}
+        for panel, executor, reads, tokens, timestamp in (
+            ('12x5', sol, 2, 30_000, 100),
+            ('12x6', sonnet, 1, 20_000, 200),
+            ('12x7', sol, 90, 900_000, 300),
+        ):
+            executor_seat = executor['seat']
+            manifest = session / f'r{panel}-evidence.manifest.json'
+            manifest.write_text(json.dumps({
+                'label': panel,
+                'phase': 'repair',
+                'assignments': {executor_seat: {'adapter': executor['adapter']}},
+                'replacement_executor': executor,
+                'task_capacity': {'seats': {executor_seat: {
+                    'mandatory_repository_reads': reads, 'repository_source_target': 'review',
+                }}},
+            }))
+            prompt = session / f'r{panel}-{executor_seat}.prompt.md'
+            prompt.write_text(f'Prepared review for {panel} {executor_seat}\n')
+            refusal = write_capacity_refusal(prompt, tokens)
+            for path in (manifest, refusal):
+                os.utime(path, (timestamp, timestamp))
+
+        for global_executor, lab in ((sonnet, 'anthropic'), (sol, 'openai')):
+            with self.subTest(current_escalation=global_executor['seat']):
+                (session / 'escalation.json').write_text(json.dumps({
+                    **global_executor, 'version': 1, 'lab': lab,
+                }))
+                with (patch.dict(os.environ, {'REVIEW_COUNCIL_HOST': 'codex'}),
+                      patch.object(self.workhorse, '_candidates', return_value=({}, {'opus': opus})),
+                      patch.object(self.workhorse, 'record_quota_disabled_escalation', return_value=2) as bind,
+                      patch.object(self.workhorse, 'holds_assignment', return_value=True) as holds):
+                    chosen = self.workhorse.escalate(session, seat, panel='12x5')
+                self.assertEqual(chosen['seat'], 'escalate-opus')
+                bind.assert_called_once_with(session, '12x5', seat, 'escalate-opus')
+                holds.assert_called_once_with({'reads': 2, 'target': 'review', 'tokens': 30_000}, 'claude', 'opus')
+
+    def test_failed_panel_load_ignores_refusal_for_replaced_prompt(self):
+        session = Path(self.temp.name)
+        panel, seat = '12x5', 'escalate-sol'
+        prompt = session / f'r{panel}-{seat}.prompt.md'
+        prompt.write_text('Original repair prompt\n')
+        write_capacity_refusal(prompt, 900_000)
+        self.assertEqual(self.workhorse.failed_assignment_load(session, seat, panel), {'tokens': 900_000})
+
+        prompt.write_text('Re-prepared repair prompt\n')
+
+        self.assertEqual(self.workhorse.failed_assignment_load(session, seat, panel), {})
+        self.assertEqual(self.workhorse.failed_assignment_load(session, seat), {'tokens': 900_000})
 
     def test_credit_or_auth_failure_blocks_a_failed_cursor_run_only(self):
         blocked = self.workhorse.cursor_writer_blocked

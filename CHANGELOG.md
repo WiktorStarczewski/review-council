@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.2
+
+- Bind reviewer replacements to the failed panel’s executor and read limits, and ignore context refusals from older prompts.
+- Restrict prepared Codex turns on macOS to the assigned evidence files by excluding shared scratch paths.
+
 ## 0.11.1
 
 - Scope import investigation in the shared evidence index to each reviewer's assigned changes.
