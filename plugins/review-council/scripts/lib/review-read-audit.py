@@ -1896,6 +1896,8 @@ def load_evidence_manifest(session, declared_hash, prompt, root, *, fresh=False,
     else:
         manifest, manifest_hash = cached_validated_manifest(
             module, path, cache, fresh=fresh, replay_plan_searches=replay_plan_searches)
+    if manifest_hash != declared_hash:
+        raise ValueError('evidence manifest hash changed during validation')
     repository = module.Repository(session)
     if repository.root != root:
         raise ValueError('evidence repository root mismatch')
@@ -2059,7 +2061,9 @@ def cached_validated_manifest(module, path, cache, *, fresh=False, replay_plan_s
             return validate()
         manifest_hash = _evidence_cache_hit(cache, identity)
         if manifest_hash is not None:
-            return module.read_json(path), manifest_hash
+            raw = Path(path).read_bytes()
+            if hashlib.sha256(raw).hexdigest() == manifest_hash:
+                return module.expand_manifest(module.decode_json(raw)), manifest_hash
         if not _EVIDENCE_HOOK:
             sys.addaudithook(_evidence_read_event)
             _EVIDENCE_HOOK.append(True)

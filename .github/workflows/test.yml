@@ -34,6 +34,9 @@ jobs:
       - name: Capacity share recovery regression
         if: always()
         run: bash plugins/review-council/tests/run-tests.sh over_budget_assignment_is_split_into_capacity_shares
+      - name: Verification delta capacity regression
+        if: always()
+        run: bash plugins/review-council/tests/run-tests.sh evidence_verification_delta_capacity
       - name: Semantic result rejection regressions
         run: bash plugins/review-council/tests/run-tests.sh evidence_semantic_rejection
       - name: Exact retry interruption replacement regression
