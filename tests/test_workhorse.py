@@ -1,4 +1,5 @@
 """Workhorse selection never calls a model."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,15 @@ def load():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def write_capacity_refusal(prompt, tokens):
+    refusal = prompt.with_name(prompt.name.removesuffix('.prompt.md') + '.capacity-refusal')
+    refusal.write_text(json.dumps({
+        'schema_version': 1, 'prompt_sha256': hashlib.sha256(prompt.read_bytes()).hexdigest(),
+        'projected_tokens': tokens, 'budget_tokens': tokens - 1,
+    }))
+    return refusal
 
 
 class WorkhorseTests(unittest.TestCase):
@@ -223,8 +233,9 @@ class WorkhorseTests(unittest.TestCase):
                     'mandatory_repository_reads': reads, 'repository_source_target': 'review',
                 }}},
             }))
-            refusal = session / f'r{panel}-{executor_seat}.capacity-refusal'
-            refusal.write_text(json.dumps({'projected_tokens': tokens}))
+            prompt = session / f'r{panel}-{executor_seat}.prompt.md'
+            prompt.write_text(f'Prepared review for {panel} {executor_seat}\n')
+            refusal = write_capacity_refusal(prompt, tokens)
             for path in (manifest, refusal):
                 os.utime(path, (timestamp, timestamp))
 
@@ -241,6 +252,19 @@ class WorkhorseTests(unittest.TestCase):
                 self.assertEqual(chosen['seat'], 'escalate-opus')
                 bind.assert_called_once_with(session, '12x5', seat, 'escalate-opus')
                 holds.assert_called_once_with({'reads': 2, 'target': 'review', 'tokens': 30_000}, 'claude', 'opus')
+
+    def test_failed_panel_load_ignores_refusal_for_replaced_prompt(self):
+        session = Path(self.temp.name)
+        panel, seat = '12x5', 'escalate-sol'
+        prompt = session / f'r{panel}-{seat}.prompt.md'
+        prompt.write_text('Original repair prompt\n')
+        write_capacity_refusal(prompt, 900_000)
+        self.assertEqual(self.workhorse.failed_assignment_load(session, seat, panel), {'tokens': 900_000})
+
+        prompt.write_text('Re-prepared repair prompt\n')
+
+        self.assertEqual(self.workhorse.failed_assignment_load(session, seat, panel), {})
+        self.assertEqual(self.workhorse.failed_assignment_load(session, seat), {'tokens': 900_000})
 
     def test_credit_or_auth_failure_blocks_a_failed_cursor_run_only(self):
         blocked = self.workhorse.cursor_writer_blocked
