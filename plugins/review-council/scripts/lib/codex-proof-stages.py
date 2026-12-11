@@ -923,6 +923,9 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
     path.write_text(stage_prompt_text(index + 1, total, stage['kind'],
                                       [read['command'] for read in remaining], repair),
                     encoding='utf-8')
+    paths = [':minimal'] + [read['path'] for read in remaining]
+    entries = ','.join(f'{json.dumps(name, ensure_ascii=False)}="read"' for name in dict.fromkeys(paths))
+    path.with_suffix('.filesystem').write_text('{' + entries + '}', encoding='utf-8')
     state['pending'] = {'stage': index, 'reads': remaining}
     write_json(state_path, state)
     return ('run', str(path)) + ((note,) if note else ())

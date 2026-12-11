@@ -1123,10 +1123,12 @@ test_seat_codex_prepared_stage_refusal_is_a_hard_audit_failure() {
     local R="$T/refused-stage-root" S="$T/refused-stage-session" calls
     seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
     mkdir -p "$S/calls"; : > "$S/calls.log"
-    SHIM_MODE=staged-audit SHIM_STAGE_SLIP='1:unassigned' SHIM_STAGE_DIR="$S/calls" \
+    SHIM_CODEX_VERSION=0.137.0 SHIM_MODE=staged-audit SHIM_STAGE_SLIP='1:unassigned' SHIM_STAGE_DIR="$S/calls" \
       SHIM_CALLS_FILE="$S/calls.log" \
       "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
     assert_eq "a refused prepared stage is an unusable seat" "$?" 2
+    assert_grep "an older CLI keeps the read-only sandbox" "$S/calls/call-1.args" '^read-only$'
+    assert_nogrep "an older CLI does not receive a named profile" "$S/calls/call-1.args" '^default_permissions='
     assert_grep "a rejected prepared stage leaves a durable audit" "$S/r1-codex-luna.read-audit.json" \
       '"code":"unnamed-session-artifact"'
     calls=$(wc -l < "$S/calls.log" | tr -d ' ')
