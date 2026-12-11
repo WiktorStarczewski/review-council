@@ -1,0 +1,19 @@
+name: Council 0.11 citation qualification
+on:
+  push:
+    branches: [ci/council-011-citations-green-20261211]
+permissions:
+  contents: read
+jobs:
+  citation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 99a0ec67876468badc1795e894453fd55ba21f30
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = 99a0ec67876468badc1795e894453fd55ba21f30
+      - name: Verify citation repair and existing staged review regressions
+        run: bash plugins/review-council/tests/run-tests.sh seat_codex
