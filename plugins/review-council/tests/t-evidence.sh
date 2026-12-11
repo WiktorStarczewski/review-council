@@ -1708,22 +1708,23 @@ def verification_capacity_partitions_connected_specialist():
         try:
             module.MANIFEST_MAX_BYTES = len(original) - 1
             compact = module.manifest_bytes(expanded)
-            assert len(compact) <= module.MANIFEST_MAX_BYTES and json.loads(compact) == json.loads(original)
+            assert len(compact) <= module.MANIFEST_MAX_BYTES, 'compact v4 exceeded the limit'
+            assert json.loads(compact) == json.loads(original), 'compact v4 changed the manifest'
             module.MANIFEST_MAX_BYTES = len(compact) - 1
             interned = module.manifest_bytes(expanded)
-            assert len(interned) <= module.MANIFEST_MAX_BYTES
-            assert module.expand_manifest(json.loads(interned)) == expanded
+            assert len(interned) <= module.MANIFEST_MAX_BYTES, 'v5 exceeded the limit'
+            assert module.expand_manifest(json.loads(interned)) == expanded, 'v5 changed the source proof'
             module.MANIFEST_MAX_BYTES = len(interned) - 1
             try:
                 packed = module.manifest_bytes(expanded)
             except ValueError as error:
                 raise AssertionError('repeated source paths should fit the existing manifest limit') from error
-            assert len(packed) <= module.MANIFEST_MAX_BYTES
+            assert len(packed) <= module.MANIFEST_MAX_BYTES, 'v6 exceeded the limit'
         finally:
             module.MANIFEST_MAX_BYTES = old_limit
         wire = json.loads(packed)
-        assert wire['source_context']['schema_version'] == 6
-        assert module.expand_manifest(wire) == expanded
+        assert wire['source_context']['schema_version'] == 6, 'wrong fallback wire version'
+        assert module.expand_manifest(wire) == expanded, 'v6 changed the source proof'
         packet = next(packet for packet in wire['source_context']['seats'].values()
                       if packet['omitted_source_ranges'])
         row = packet['omitted_source_ranges'][0]
@@ -1740,9 +1741,9 @@ def verification_capacity_partitions_connected_specialist():
         fragments = session / 'interned-fragments'
         fragments.mkdir()
         call('render-panel', path, *scopes, '--phase', 'verification', '--output-dir', fragments, env=tight)
-        assert {fragment.name for fragment in fragments.iterdir()} == set(scopes)
+        assert {fragment.name for fragment in fragments.iterdir()} == set(scopes), 'missing v6 prompt fragment'
         manifest_hash = hashlib.sha256(packed).hexdigest()
-        assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir())
+        assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir()), 'v6 prompt lost its raw hash'
 
         audit_spec = importlib.util.spec_from_file_location(
             'verification_read_audit', Path(script).parent / 'lib' / 'review-read-audit.py')
@@ -1756,8 +1757,9 @@ def verification_capacity_partitions_connected_specialist():
                 identity = audit._evidence_cache_identity(path, False, True)
                 evidence = audit._load_evidence_module()
                 cold = audit.cached_validated_manifest(evidence, path, cache)
-                assert cold == (expanded, expected_hash)
-                assert audit._evidence_cache_hit(cache, identity) == expected_hash
+                assert cold == (expanded, expected_hash), f'cold audit changed source proof or hash v{version}'
+                assert cache.exists(), f'cold audit did not publish a cache v{version}'
+                assert audit._evidence_cache_hit(cache, identity) == expected_hash, f'audit cache was not reusable v{version}'
                 warm = audit.cached_validated_manifest(evidence, path, cache)
                 assert warm == cold, f'warm audit cache returned unexpanded source context v{version}'
         path.write_bytes(original)
