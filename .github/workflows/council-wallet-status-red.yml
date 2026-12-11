@@ -1,0 +1,26 @@
+name: Wallet Council process status regression
+on:
+  push:
+    branches: [ci/council-wallet-status-red-20261211]
+permissions:
+  contents: read
+jobs:
+  regression-red:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c581bef9d4219de553ef88fc6fbb4409aa011c2d
+          persist-credentials: false
+      - name: Confirm the status regression fails on unchanged implementation
+        env:
+          REVIEW_COUNCIL_HOST: codex
+        run: |
+          test "$(git rev-parse HEAD)" = c581bef9d4219de553ef88fc6fbb4409aa011c2d
+          result=0
+          bash plugins/review-council/tests/run-tests.sh status_detects_dead_cli_launches > "$RUNNER_TEMP/status-result.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/status-result.log"
+          test "$result" = 1
+          grep -F 'FAIL a process lookup timeout leaves the seat status unknown' "$RUNNER_TEMP/status-result.log"
+          grep -F 'ok   status recovers when the process lookup works again' "$RUNNER_TEMP/status-result.log"
