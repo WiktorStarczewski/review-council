@@ -4325,7 +4325,7 @@ def reject_plan_artifact_collision(entries, label):
         raise ValueError('repository path collides with generated plan artifact: ' + name)
 
 
-def parse_plan(raw, entries):
+def plan_sections(raw):
     if not raw or len(raw) > PLAN_MAX_BYTES or b'\0' in raw:
         raise ValueError('plan snapshot is empty, opaque, or oversized')
     try:
@@ -4335,11 +4335,15 @@ def parse_plan(raw, entries):
     headings = list(re.finditer(r'(?m)^##\s+(C-[A-Za-z0-9][A-Za-z0-9-]*)\b[^\n]*$', text))
     if not headings:
         raise ValueError('plan contains no parseable clusters')
-    clusters = []
-    for index, heading in enumerate(headings):
-        body = text[heading.end():headings[index + 1].start() if index + 1 < len(headings) else len(text)]
+    sections = {}
+    for heading, following in zip(headings, headings[1:] + [None]):
+        cluster_id = heading[1]
+        if cluster_id in sections:
+            raise ValueError('duplicate plan cluster identifier')
+        start = heading.start()
+        end = following.start() if following else len(text)
         fields = {}; current = None
-        for line in split_lf_text(body):
+        for line in split_lf_text(text[heading.end():end]):
             if not line.strip():
                 continue
             field = re.match(r'^([A-Za-z][A-Za-z ]*):\s*(.*)$', line)
@@ -4351,10 +4355,20 @@ def parse_plan(raw, entries):
             elif current is not None and (line[:1].isspace() or line.lstrip().startswith(('-', '*'))):
                 fields[current] = (fields[current] + ' ' + line.strip()).strip()
             else:
-                raise ValueError('unparsed plan cluster content: ' + heading.group(1))
+                raise ValueError('unparsed plan cluster content: ' + cluster_id)
+        sections[cluster_id] = (
+            text[start:end], text.count('\n', 0, start) + 1,
+            text.count('\n', 0, end) + int(text[end - 1:end] != '\n'), fields)
+    return text[:headings[0].start()], sections
+
+
+def parse_plan(raw, entries):
+    _, sections = plan_sections(raw)
+    clusters = []
+    for cluster_id, (_, _, _, fields) in sections.items():
         required = {'findings', 'rule', 'sites', 'prediction'}
         if not required <= set(fields) or not any(key in fields for key in ('test', 'tests', 'regression')):
-            raise ValueError('incomplete plan cluster: ' + heading.group(1))
+            raise ValueError('incomplete plan cluster: ' + cluster_id)
         path_rows = []
         for field_name in ('sites', 'test', 'tests', 'regression'):
             if field_name not in fields:
@@ -4372,7 +4386,7 @@ def parse_plan(raw, entries):
                 if not resolved:
                     raise ValueError(f'no resolvable path "{field_text}"')
             except ValueError as error:
-                raise plan_field_refusal(heading.group(1), field_name, error) from None
+                raise plan_field_refusal(cluster_id, field_name, error) from None
             for row in resolved:
                 item = dict(row, field=field_name)
                 if item not in path_rows:
@@ -4381,13 +4395,10 @@ def parse_plan(raw, entries):
         try:
             excluded = plan_excluded_paths(fields.get('excluded', ''))
         except ValueError as error:
-            raise plan_field_refusal(heading.group(1), 'excluded', error) from None
-        clusters.append({'id': heading.group(1), 'search_pattern': search_contract['pattern'],
+            raise plan_field_refusal(cluster_id, 'excluded', error) from None
+        clusters.append({'id': cluster_id, 'search_pattern': search_contract['pattern'],
                          'search_contract': search_contract, 'paths': path_rows,
                          'excluded': sorted(excluded)})
-    ids = [cluster['id'] for cluster in clusters]
-    if len(ids) != len(set(ids)):
-        raise ValueError('duplicate plan cluster identifier')
     return clusters
 
 
@@ -4404,16 +4415,14 @@ def plan_closure_paths(clusters, dependencies, changed):
     return sorted(closure)
 
 
-def plan_sections(raw):
-    headings = list(re.finditer(rb'(?m)^##[ \t]+(C-[A-Za-z0-9][A-Za-z0-9-]*)\b[^\n]*$', raw))
-    sections = {}
-    for heading, following in zip(headings, headings[1:] + [None]):
-        start = heading.start()
-        end = following.start() if following else len(raw)
-        sections[heading[1].decode('ascii')] = (
-            raw[start:end], raw.count(b'\n', 0, start) + 1,
-            raw.count(b'\n', 0, end) + int(raw[end - 1:end] != b'\n'))
-    return raw[:headings[0].start()] if headings else raw, sections
+def plan_mentions_clusters(sections, cluster_ids, other_ids, other_paths):
+    names = other_paths | {Path(path).name for path in other_paths}
+    ids = '|'.join(re.escape(cluster_id) for cluster_id in other_ids)
+    paths = '|'.join(re.escape(path) for path in sorted(names, key=lambda path: (-len(path), path)))
+    return any(re.search(r'(?<![\w-])(?:' + ids + r')(?![\w-])', sections[cluster_id][0], re.I)
+               or re.search(r'(?<![\w/.-])(?:\./)?(?:' + paths + r')(?![\w/-]|\.(?=\w))',
+                            sections[cluster_id][0])
+               for cluster_id in cluster_ids)
 
 
 def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence, seen=None):
@@ -4439,7 +4448,7 @@ def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence
         if (prefix != old_prefix or list(old) != list(previous) or list(current) != list(old)
                 or list(current) != [cluster['id'] for cluster in clusters]):
             return None
-        if any(len(re.findall(rb'(?im)^Interacts with:[ \t]*none\.?[ \t]*$', entry[0])) != 1
+        if any(entry[3].get('interacts with', '').lower() not in ('none', 'none.')
                for entry in [*old.values(), *current.values()]):
             return None
         refreshed = [cluster['id'] for cluster in clusters
@@ -4463,6 +4472,11 @@ def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence
         affected = cluster_paths(cluster for cluster in clusters if cluster['id'] in refreshed)
         affected |= cluster_paths(previous[cluster_id] for cluster_id in refreshed)
         protected = cluster_paths(carried)
+        carried_ids = [cluster['id'] for cluster in carried]
+        if any(plan_mentions_clusters(sections, refreshed, carried_ids, protected)
+               or plan_mentions_clusters(sections, carried_ids, refreshed, affected)
+               for sections in (old, current)):
+            return None
         neighbours = {}
         for edge in evidence['dependencies']:
             source, target = edge['source'], edge['target']
@@ -4497,7 +4511,7 @@ def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError):
         return None
     return {'manifest': previous_name, 'manifest_sha256': prior_hash,
-            'results': hashes, 'clusters': [cluster['id'] for cluster in carried]}
+            'results': hashes, 'clusters': carried_ids}
 
 
 def markdown(data, total_limit=NAVIGATION_TOTAL_LIMIT):
