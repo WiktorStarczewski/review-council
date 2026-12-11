@@ -1,0 +1,30 @@
+name: Codex proof pacing contract
+on:
+  push:
+    branches: [ci/council-codex-proof-pacing-green-v2-20261211]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6bcca6804cf93d42b5287921bd811c6f83a2a30f
+          persist-credentials: false
+      - name: Verify the exact source
+        run: test "$(git rev-parse HEAD)" = "6bcca6804cf93d42b5287921bd811c6f83a2a30f"
+      - name: Run the bounded Codex pacing regressions
+        env:
+          EXPECT: green
+        run: |
+          set -uo pipefail
+          result=0
+          bash plugins/review-council/tests/run-tests.sh continues_a_review_turn_over_its_call_limit > "$RUNNER_TEMP/codex-proof-pacing.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/codex-proof-pacing.log"
+          if [ "$EXPECT" = red ]; then
+            test "$result" -eq 1 &&               grep -F 'FAIL opening and resumed prompts treat the two-read target as pacing' "$RUNNER_TEMP/codex-proof-pacing.log" &&               grep -F 'FAIL the findings prompt does not self-reject a valid proof for pacing' "$RUNNER_TEMP/codex-proof-pacing.log" &&               test "$(grep -c '  FAIL ' "$RUNNER_TEMP/codex-proof-pacing.log")" -eq 2
+          else
+            test "$result" -eq 0 &&               grep -F 'ok   opening and resumed prompts treat the two-read target as pacing' "$RUNNER_TEMP/codex-proof-pacing.log" &&               grep -F 'ok   the findings prompt does not self-reject a valid proof for pacing' "$RUNNER_TEMP/codex-proof-pacing.log"
+          fi
