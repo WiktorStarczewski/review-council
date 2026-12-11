@@ -491,20 +491,23 @@ def digest(data):
 
 SOURCE_CONTEXT_WIRE_VERSION = 4
 SOURCE_CONTEXT_HASH_WIRE_VERSION = 5
+SOURCE_CONTEXT_PATH_WIRE_VERSION = 6
 SOURCE_HASH_FIELDS = ('blob_mode', 'blob_oid', 'blob_tree', 'hunk_binding_sha256')
 
 
-def wire_source_context(context, *, intern_hashes=False):
-    """The stored form of a source context: each seat lists its distinct component id sets once
-    and every range row names one by index, so the id lists are not repeated per row."""
+def wire_source_context(context, *, version=SOURCE_CONTEXT_WIRE_VERSION):
+    """Store component sets by seat and intern source identities and paths in later versions."""
     identities = {}
+    paths = {}
 
     def swap(row, sets):
         row = dict(row)
         row['component_set'] = sets.setdefault(tuple(row.pop('component_ids')), len(sets))
-        if intern_hashes:
+        if version >= SOURCE_CONTEXT_HASH_WIRE_VERSION:
             identity = tuple(row.pop(field) for field in SOURCE_HASH_FIELDS)
             row['source_identity'] = identities.setdefault(identity, len(identities))
+        if version == SOURCE_CONTEXT_PATH_WIRE_VERSION:
+            row['path'] = paths.setdefault(row['path'], len(paths))
         return row
 
     seats = {}
@@ -517,21 +520,26 @@ def wire_source_context(context, *, intern_hashes=False):
                             for shard in packet['shards']]
         stored['component_sets'] = [list(ids) for ids in sets]
         seats[seat] = stored
-    if intern_hashes:
-        return dict(context, schema_version=SOURCE_CONTEXT_HASH_WIRE_VERSION, seats=seats,
-                    source_identities=[list(identity) for identity in identities])
-    return dict(context, schema_version=SOURCE_CONTEXT_WIRE_VERSION, seats=seats)
+    stored = dict(context, schema_version=version, seats=seats)
+    if version >= SOURCE_CONTEXT_HASH_WIRE_VERSION:
+        stored['source_identities'] = [list(identity) for identity in identities]
+    if version == SOURCE_CONTEXT_PATH_WIRE_VERSION:
+        stored['source_paths'] = list(paths)
+    return stored
 
 
 def expand_source_context(context):
     """Inverse of wire_source_context. A schema 3 context already carries its component_ids."""
     if not isinstance(context, dict) or context.get('schema_version') not in (
-            SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION):
+            SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION,
+            SOURCE_CONTEXT_PATH_WIRE_VERSION):
         return context
     if not isinstance(context.get('seats'), dict):
         raise ValueError('invalid source context seats')
-    interned = context['schema_version'] == SOURCE_CONTEXT_HASH_WIRE_VERSION
+    interned = context['schema_version'] >= SOURCE_CONTEXT_HASH_WIRE_VERSION
+    indexed_paths = context['schema_version'] == SOURCE_CONTEXT_PATH_WIRE_VERSION
     identities = context.get('source_identities')
+    paths = context.get('source_paths')
     if not interned and 'source_identities' in context:
         raise ValueError('unexpected source context identity table')
     if interned and (not isinstance(identities, list) or any(
@@ -541,6 +549,12 @@ def expand_source_context(context):
             or not isinstance(row[3], str) or not re.fullmatch('[0-9a-f]{64}', row[3])
             for row in identities)):
         raise ValueError('invalid source context identity table')
+    if not indexed_paths and 'source_paths' in context:
+        raise ValueError('unexpected source context path table')
+    if indexed_paths and (not isinstance(paths, list)
+                          or any(not isinstance(path, str) or not within(path, '.') for path in paths)
+                          or len(paths) != len(set(paths))):
+        raise ValueError('invalid source context path table')
 
     def swap(row, sets, seat):
         index = row.get('component_set') if isinstance(row, dict) else None
@@ -555,6 +569,11 @@ def expand_source_context(context):
                     field in row for field in SOURCE_HASH_FIELDS):
                 raise ValueError('invalid source context range identity: ' + seat)
             row.update(zip(SOURCE_HASH_FIELDS, identities[identity]))
+        if indexed_paths:
+            index = row.get('path')
+            if type(index) is not int or not 0 <= index < len(paths):
+                raise ValueError('invalid source context range path: ' + seat)
+            row['path'] = paths[index]
         return row
 
     seats = {}
@@ -575,7 +594,8 @@ def expand_source_context(context):
         expanded['shards'] = [dict(shard, ranges=[swap(row, sets, seat) for row in shard['ranges']])
                               for shard in packet['shards']]
         seats[seat] = expanded
-    expanded = {key: value for key, value in context.items() if key != 'source_identities'}
+    expanded = {key: value for key, value in context.items()
+                if key not in ('source_identities', 'source_paths')}
     return dict(expanded, schema_version=3, seats=seats)
 
 
@@ -600,10 +620,13 @@ def manifest_bytes(manifest):
     stored = dict(manifest, source_context=wire_source_context(manifest['source_context']))
     raw = encoded(stored)
     if len(raw) > MANIFEST_MAX_BYTES and manifest.get('partitioned_shares'):
-        raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
-        if len(raw) > MANIFEST_MAX_BYTES:
-            stored['source_context'] = wire_source_context(manifest['source_context'], intern_hashes=True)
+        for version in (SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION,
+                        SOURCE_CONTEXT_PATH_WIRE_VERSION):
+            if version != SOURCE_CONTEXT_WIRE_VERSION:
+                stored['source_context'] = wire_source_context(manifest['source_context'], version=version)
             raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
+            if len(raw) <= MANIFEST_MAX_BYTES:
+                break
     if len(raw) > MANIFEST_MAX_BYTES:
         largest = ', '.join(f'{name} ({size} bytes)' for name, size in manifest_contributors(stored))
         raise ValueError(f'evidence manifest is {len(raw)} bytes, over the {MANIFEST_MAX_BYTES} '
@@ -924,8 +947,12 @@ def digest_git_blob(data, oid_length):
     return (hashlib.sha256(content) if oid_length == 64 else hashlib.sha1(content)).hexdigest()
 
 
+def decode_json(raw):
+    return json.loads(raw.decode('utf-8'), parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
+
+
 def read_json(path):
-    return json.loads(Path(path).read_text(), parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
+    return decode_json(Path(path).read_bytes())
 
 
 def publish(path, data):
@@ -7633,7 +7660,9 @@ def validated_manifest(path, fresh=True, seen=None, offline=False, replay_plan_s
 
 
 def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
-    path = Path(path).resolve(); raw = path.read_bytes(); manifest = read_json(path)
+    path = Path(path).resolve()
+    raw = path.read_bytes()
+    manifest = decode_json(raw)
     manifest_sha256 = digest(raw)
     session = path.parent
     seen = set() if seen is None else set(seen)
