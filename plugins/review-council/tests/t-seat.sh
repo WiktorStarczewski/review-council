@@ -383,7 +383,7 @@ for args in (first_review_args, next_review_args, required_review_args, ready_re
 assert 'Review this prepared assignment' in first_review_prompt, first_review_prompt
 assert 'already been read in earlier explicit turns' in first_review_prompt, first_review_prompt
 assert 'at most 6 command_execution calls total' in first_review_prompt, first_review_prompt
-assert 'Use at most two source reads per investigation turn' in first_review_prompt, first_review_prompt
+assert 'Aim for at most two source reads per investigation turn' in first_review_prompt, first_review_prompt
 assert 'Next evidence question:' in next_review_prompt and 'src/two.ts' in next_review_prompt, next_review_prompt
 assert 'searches as well as reads: plan at most 5 and return continue' in next_review_prompt, next_review_prompt
 for prompt in (first_review_prompt, next_review_prompt):
@@ -1020,6 +1020,10 @@ test_seat_codex_continues_a_review_turn_over_its_call_limit() {
       LOG="$S/r1-codex-luna.log" RAW="$S/r1-codex-luna.stream.ndjson" BASE=abc \
       bash "$SCRIPTS/seats.d/codex.sh" > "$S/out" 2> "$S/err"
     assert_eq "a Luna review turn of seven small calls continues and finalizes" "$?" 0
+    assert_eq "opening and resumed prompts treat the two-read target as pacing" "$(grep -lF \
+      'Aim for at most two source reads per investigation turn' "$S"/calls/call-*.stdin | wc -l | tr -d ' ')" 2
+    assert_eq "the findings prompt does not self-reject a valid proof for pacing" "$(grep -lF \
+      'A pacing overrun alone does not make proof incomplete.' "$S"/calls/call-*.stdin | wc -l | tr -d ' ')" 1
     assert_grep "the seat log records the pacing overrun" "$S/r1-codex-luna.log" \
       '^codex adapter: review turn 1 ran 7 command calls, over its pacing limit of 6; the read audit has no per-turn call rule, so the review continues$'
     assert_eq "the next review turn shows the measured overrun" "$(grep -l \
