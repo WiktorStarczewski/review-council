@@ -1,0 +1,21 @@
+name: Council 0.11 prompt qualification
+on:
+  push:
+    branches: [ci/council-011-prompt-green-20261211]
+permissions:
+  contents: read
+jobs:
+  prompt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 70b7850bc2d9be02a4c99f9f558334f694371810
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = 70b7850bc2d9be02a4c99f9f558334f694371810
+      - name: Verify prompt and evidence contracts
+        run: |
+          bash plugins/review-council/tests/run-tests.sh prompt_lenses_require_concrete_review_cases
+          bash plugins/review-council/tests/run-tests.sh prompt_evidence_contract
