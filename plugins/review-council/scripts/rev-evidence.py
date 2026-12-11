@@ -2758,7 +2758,6 @@ def facts(repo, tree, hunks, categories, base_tree=None, entries_by_tree=None):
                             'Dynamic dispatch and unsupported declarations require file-scope search.',
                             'Cross-file symbol context follows recognized exports and resolved imports.',
                             'TypeScript wildcard re-exports follow exact source-line routes when resolved.',
-                            'Unresolved or aliased imports matching changed exports are listed as search obligations.',
                             'TypeScript config inheritance and paths mappings are bounded lexical resolutions.',
                             'Binary and files over 2000000 bytes have no lexical index.']}
 
@@ -4485,11 +4484,17 @@ def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence
             'results': hashes, 'clusters': carried_ids}
 
 
+IMPORT_NAVIGATION_GUIDANCE = (
+    'Trace an unresolved or aliased import when the changed export is in your assigned patch '
+    'or when you need it to verify an assigned change. Other assignments use the same index.'
+)
+
+
 def markdown(data, total_limit=NAVIGATION_TOTAL_LIMIT):
     sections = []
     for section in ('symbols', 'call_sites', 'related_tests', 'unresolved_imports', 'gates', 'instructions'):
         rows = data[section]
-        label = ('Unresolved or aliased import proof obligations'
+        label = ('Unresolved or aliased imports'
                  if section == 'unresolved_imports'
                  else section.replace('_', ' ').title())
         sections.append((label, rows, digest(encoded(rows)), []))
@@ -4498,7 +4503,10 @@ def markdown(data, total_limit=NAVIGATION_TOTAL_LIMIT):
         lines = ['# Evidence navigation index', '',
                  'Verify claims in the assigned source. Follow the prompt for additional readable evidence.']
         for label, rows, row_hash, selected in sections:
-            lines.extend(['', label + ':', *selected])
+            lines.extend(['', label + ':'])
+            if label == 'Unresolved or aliased imports' and rows:
+                lines.append(IMPORT_NAVIGATION_GUIDANCE)
+            lines.extend(selected)
             lines.append(f'Omitted: {len(rows) - len(selected)}; complete list SHA-256: {row_hash}.')
         lines.extend(['', *data['limitations']])
         return ('\n'.join(lines) + '\n').encode()
@@ -10156,6 +10164,7 @@ def render_seat(manifest, mh, seat, plan_source, snapshot_entries=None):
         print('Source read required: ' + str(context['source_read_required']).lower())
     print('Evidence navigation index: '
           + str(Path(manifest['session']) / f"r{manifest['label']}-evidence.md"))
+    print(IMPORT_NAVIGATION_GUIDANCE)
     omitted_ranges = context['omitted_source_ranges'] if manifest['source_context']['enabled'] else []
     row = (repository_source_target(context, manifest['snapshot_tree'])
            if manifest['source_context']['enabled'] else None)
