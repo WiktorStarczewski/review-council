@@ -4,6 +4,7 @@ from collections import Counter
 import copy
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -295,6 +296,85 @@ class CodeSourcePromotionTests(unittest.TestCase):
         for seat, verdict in admission(fixture.label, manifest).items():
             self.assertIn(verdict[0], ('fits', 'raise'),
                           f'prepared assignment exceeds exact Codex launch capacity: {seat}: {verdict}')
+
+    def test_verification_admits_single_file_with_duplicate_navigation_metadata(self):
+        fixture = self.fixture()
+        fixture.phase = 'verification'
+        logical = ('sol', 'second', 'third', 'fourth')
+        model = 'gpt-6.2-sol'
+        target = 'src/rule.py'
+        fixture.write(target, 'def selected_rule(value):\n    return value + 1\n')
+        for index in range(80):
+            fixture.write(f'src/consumer_{index:02d}.py',
+                          'from src.rule import selected_rule\n\n'
+                          f'def consume_{index:02d}():\n    return selected_rule({index})\n')
+        fixture.freeze()
+        fixture.write(target, 'def selected_rule(value):\n    return value + 2\n')
+        roster = {'seats': [{'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+                            for seat in logical]}
+        (fixture.session / 'roster.json').write_text(json.dumps(roster))
+        catalog = fixture.session.parent / 'models.json'
+        fixture.env.update(REVIEW_COUNCIL_HOST='codex', REVIEW_COUNCIL_CODEX_MODELS_CACHE=str(catalog))
+        evidence = load_evidence()
+
+        def set_budget(limit):
+            catalog.write_text(json.dumps({'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': -(-limit * 100 // 55),
+                'effective_context_window_percent': 100,
+            }]}))
+
+        assignments = [f'{seat}={bundle}' for seat, bundle in zip(logical, evidence.BUNDLES, strict=True)]
+        options = argparse.Namespace(session=str(fixture.session), label='pilot', phase=fixture.phase,
+                                     assignment=assignments, head=None, full_seat=logical[-1])
+        set_budget(10_000_000)
+        with patch.dict(os.environ, fixture.env):
+            evidence._prepare_locked(options, fixture.session, compact=True, reuse_patch_navigation=True)
+        pilot = evidence.expand_manifest(json.loads(
+            (fixture.session / 'rpilot-evidence.manifest.json').read_bytes()))
+        rate = evidence.context_budget.PACKET_BYTES_PER_TOKEN
+        old_projections, compact_projections = [], []
+        for seat, packet in pilot['source_context']['seats'].items():
+            projected = pilot['task_capacity']['seats'][seat]['projected_context_tokens']
+            hash_charge = 0
+            savings = 0
+            for shard in packet['shards']:
+                raw = (fixture.session / shard['artifact']).read_bytes()
+                old_cost = evidence.context_budget.context_tokens(raw, rate)
+                hash_charge += old_cost - shard['bytes'] / rate
+                if shard.get('compact'):
+                    continue
+                payload = json.loads(raw)
+                self.assertTrue(all(row['blob_tree'] == pilot['snapshot_tree'] for row in shard['ranges']))
+                compact = evidence.encoded(evidence.source_payload(
+                    payload['snapshot_tree'], payload['base_tree'], seat, payload['shard_index'],
+                    payload['shard_count'], payload['entries'], compact=True))
+                savings += old_cost - evidence.context_budget.context_tokens(compact, rate)
+            old_projections.append(projected + math.ceil(hash_charge))
+            compact_projections.append(projected + math.ceil(hash_charge - savings))
+        original = max(old_projections)
+        compact = max(compact_projections)
+        self.assertGreater(original - compact, 1000, 'fixture needs measurable navigation duplication')
+        set_budget((original * 3 + compact) // 4)
+        seat_args = [arg for value in assignments for arg in ('--assignment', value)]
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare', str(fixture.session), fixture.label,
+             '--phase', fixture.phase, '--full-seat', logical[-1], *seat_args],
+            env=fixture.env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, 'lossless navigation should admit the exact singleton: ' + result.stderr)
+        with patch.dict(os.environ, fixture.env):
+            qualified, _ = evidence.validated_manifest(Path(result.stdout.strip()))
+        self.assertEqual(qualified['paths'], [target])
+        self.assertEqual(qualified['snapshot_tree'], pilot['snapshot_tree'])
+        self.assertEqual(qualified['assignments'], {
+            seat: {**row, 'patch': row['patch'].replace('rpilot-', 'r1-')}
+            for seat, row in pilot['assignments'].items()})
+        for seat, packet in qualified['source_context']['seats'].items():
+            before = pilot['source_context']['seats'][seat]
+            for field in ('required_source_ranges', 'omitted_source_ranges', 'mandatory_source_windows'):
+                self.assertEqual(packet[field], before[field])
+            self.assertEqual([shard['ranges'] for shard in packet['shards']],
+                             [shard['ranges'] for shard in before['shards']])
+            self.assertTrue(any(shard.get('compact') for shard in packet['shards']))
 
     def test_scattered_code_proofs_fit_without_dropping_required_ranges(self):
         fixture = self.fixture()
