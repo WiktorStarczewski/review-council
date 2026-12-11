@@ -1764,6 +1764,14 @@ def verification_capacity_partitions_connected_specialist():
             except ValueError as error:
                 raise AssertionError('packed source range rows should fit the existing manifest limit') from error
             assert len(row_packed) <= module.MANIFEST_MAX_BYTES, 'v7 exceeded the limit'
+            module.MANIFEST_MAX_BYTES = len(row_packed)
+            assert module.manifest_bytes(expanded) == row_packed, 'a fitting v7 manifest changed bytes'
+            module.MANIFEST_MAX_BYTES -= 1
+            try:
+                content_packed = module.manifest_bytes(expanded)
+            except ValueError as error:
+                raise AssertionError('duplicate range content hashes should fit the existing manifest limit') from error
+            assert len(content_packed) <= module.MANIFEST_MAX_BYTES, 'v8 exceeded the limit'
         finally:
             module.MANIFEST_MAX_BYTES = old_limit
         wire = json.loads(packed)
@@ -1807,6 +1815,36 @@ def verification_capacity_partitions_connected_specialist():
                 raise AssertionError('invalid packed range length or reference was accepted')
         packed_ranges[0] = row
 
+        content_wire = json.loads(content_packed)
+        content_context = content_wire['source_context']
+        assert content_context['schema_version'] == 8, 'wrong content hash wire version'
+        assert module.expand_manifest(content_wire) == expanded, 'v8 changed the source proof'
+        assert content_wire['artifacts'] == json.loads(row_packed)['artifacts'], 'v8 changed artifact hashes'
+        hashes = content_context['source_content_hashes']
+        assert hashes and len(hashes) == len(set(hashes)), 'v8 did not intern exact content digests'
+        content_ranges = next(shard['ranges'] for packet in content_context['seats'].values()
+                              for shard in packet['shards'] if shard['ranges'])
+        row = content_ranges[0]
+        assert isinstance(row, list), 'v8 fixture needs a compact shard range'
+        for invalid in (True, -1, len(hashes), hashes[row[6]]):
+            content_ranges[0] = [*row[:6], invalid, row[7]]
+            try:
+                module.expand_manifest(content_wire)
+            except ValueError as error:
+                assert 'source context content hash reference' in str(error), error
+            else:
+                raise AssertionError('invalid content hash reference was accepted')
+        content_ranges[0] = row
+        first_hash = hashes[0]
+        hashes[0] = 'f' * 63
+        try:
+            module.expand_manifest(content_wire)
+        except ValueError as error:
+            assert 'source context content hash table' in str(error), error
+        else:
+            raise AssertionError('invalid content hash table was accepted')
+        hashes[0] = first_hash
+
         source = module.expand_manifest(json.loads(original))['source_context']
         packet = next(packet for packet in source['seats'].values() if packet['shards'])
         ranges = packet['shards'][0]['ranges']
@@ -1835,7 +1873,7 @@ def verification_capacity_partitions_connected_specialist():
         audit = importlib.util.module_from_spec(audit_spec)
         audit_spec.loader.exec_module(audit)
         with tempfile.TemporaryDirectory(prefix='verification-audit-cache-') as temp:
-            for version, raw in ((7, row_packed), (6, packed), (5, interned)):
+            for version, raw in ((8, content_packed), (7, row_packed), (6, packed), (5, interned)):
                 path.write_bytes(raw)
                 expected_hash = hashlib.sha256(raw).hexdigest()
                 cache = Path(temp) / str(version)
