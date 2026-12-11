@@ -86,16 +86,26 @@ def readable_action(action):
         return plain(f'inspect {path}', 64)
     return plain(action, 64)
 
-def last_action(log):
+HTTP_429 = re.compile(r'\b(?:http|status(?: code)?)[\s:=]+429\b|\b429 Too Many Requests\b', re.IGNORECASE)
+
+def log_activity(log):
+    action = ''
+    rate_limited = False
     try:
         with open(log, errors='replace') as f:
-            lines = [l.rstrip('\n') for l in f if l.startswith(('exec: ', 'tool_call ', 'done: '))]
-    except Exception: return ''
-    if not lines: return ''
-    l = lines[-1]
-    l = re.sub(r'^(exec: |tool_call [^:]*: |done: exit=\S+ )', '', l)
-    l = re.sub(r"^/bin/zsh -lc '?", '', l).rstrip("'")
-    return readable_action(l)
+            for line in f:
+                if line.startswith(('exec: ', 'tool_call ', 'done: ')):
+                    action = line.rstrip('\n')
+                    rate_limited = False
+                elif line.startswith(('end usage=', 'text: ')):
+                    rate_limited = False
+                elif line.startswith('error: ') and HTTP_429.search(line):
+                    rate_limited = True
+    except OSError:
+        return '', False
+    action = re.sub(r'^(exec: |tool_call [^:]*: |done: exit=\S+ )', '', action)
+    action = re.sub(r"^/bin/zsh -lc '?", '', action).rstrip("'")
+    return readable_action(action), rate_limited
 
 def transcript_action(tx):
     if not isinstance(tx, str) or not tx or not os.path.exists(tx): return ''
@@ -105,15 +115,15 @@ def transcript_action(tx):
     except Exception: return ''
     return out.split(':')[-1].strip('"') if out else ''
 
-def seat_action(seat, log):
+def seat_action(seat, action):
     transcripts = st.get('agent_transcripts')
     if isinstance(transcripts, dict) and seat in transcripts:
-        action = transcript_action(transcripts[seat])
-        if action: return action
+        transcript = transcript_action(transcripts[seat])
+        if transcript: return transcript
     if seat == 'opus' and st.get('opus_transcript'):
-        action = transcript_action(st['opus_transcript'])
-        if action: return action
-    return last_action(log)
+        transcript = transcript_action(st['opus_transcript'])
+        if transcript: return transcript
+    return action
 
 MAX = 220
 STORY_MAX = 560
@@ -121,6 +131,7 @@ ACTION_MAX = 40
 
 seats_out = []          # (prefix, action) -- action is '' when there is none
 valid_reports = {}
+backed_off = set()
 for seat in seats:
     base = os.path.join(S, f"r{rnd}-{seat}")
     js, ex, lg, pr = base + '.json', base + '.exit', base + '.log', base + '.prompt.md'
@@ -162,7 +173,10 @@ for seat in seats:
     launch_state, launch_started = context_tools['launch_state_with_mtime'](Path(base + '.started'))
     if launch_state != 'running':
         seats_out.append((f"{name}: {launch_state}", '')); continue
-    act = seat_action(seat, lg)
+    action, rate_limited = log_activity(lg)
+    if rate_limited:
+        backed_off.add(name)
+    act = 'provider HTTP 429' if rate_limited else seat_action(seat, action)
     seats_out.append((f"{name}: running {minutes(launch_started, now)}m", act))
 
 o = st.get('open') or {}
@@ -207,8 +221,11 @@ open_count = sum(counts.values())
 story = [f"Council is in {phase}, round {rnd} of {mn}: {done} of {len(seats_out)} review seats have returned results."]
 for prefix, action in running[:2]:
     name = prefix.split(':', 1)[0]
-    story.append(f"{name} is still reviewing" +
-                 (f"; its last recorded step was {plain(action, 64)}." if action else '.'))
+    if name in backed_off:
+        story.append(f"{name} is waiting on the provider after HTTP 429.")
+    else:
+        story.append(f"{name} is still reviewing" +
+                     (f"; its last recorded step was {plain(action, 64)}." if action else '.'))
 if pending:
     story.append(f"{pending} reviewer seat{'s are' if pending != 1 else ' is'} waiting to start.")
 if dropped_count:
