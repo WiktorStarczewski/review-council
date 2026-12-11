@@ -4,6 +4,24 @@ on:
     branches: [main]
   pull_request:
 jobs:
+  expected-regression-failures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Observe baseline failures in the two new regressions
+        shell: bash
+        run: |
+          set +e
+          bash plugins/review-council/tests/run-tests.sh status_reports_provider_rate_limit > status.log 2>&1
+          status_exit=$?
+          python3 -m unittest discover -s tests -p test_pr_progress.py -k test_repair_inherits_progressed_source_while_sibling_is_active -v > repair.log 2>&1
+          repair_exit=$?
+          set -e
+          cat status.log repair.log
+          test "$status_exit" -eq 1
+          test "$repair_exit" -eq 1
+          grep -F 'FAIL active seat names the current HTTP backoff' status.log
+          grep -F 'checked out HEAD does not match pinned PR #71 head' repair.log
   proof-preparation:
     runs-on: ubuntu-latest
     timeout-minutes: 8
