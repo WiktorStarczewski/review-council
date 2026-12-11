@@ -351,7 +351,14 @@ for index, names in enumerate(expected, 1):
     args = (root / 'calls' / f'call-{index}.args').read_text(encoding='utf-8').splitlines()
     assert '--ephemeral' not in args, (index, args)
     assert '--output-schema' not in args, (index, args)
-    assert 'read-only' in args or 'sandbox_mode="read-only"' in args, (index, args)
+    assert 'default_permissions="council-proof"' in args, (index, 'unrestricted prepared proof turn')
+    profile = next(arg for arg in args if arg.startswith('permissions.council-proof.filesystem='))
+    expected_entries = {':minimal': 'read', **dict.fromkeys(wanted, 'read')}
+    fields = '{' + ','.join(json.dumps(key) + '="read"' for key in expected_entries) + '}'
+    assert profile.split('=', 1)[1] == fields, (index, 'proof turn can read other artifacts')
+    assert 'permissions.council-proof.network.enabled=false' in args, args
+    assert 'approval_policy="never"' in args, args
+    assert 'sandbox_mode="read-only"' not in args and '-s' not in args, args
     if index == 1:
         assert args[0] == 'exec', args
         root_arg = args[args.index('-C') + 1]
@@ -359,7 +366,6 @@ for index, names in enumerate(expected, 1):
     else:
         assert args[0] == 'exec' and args[1] == 'resume', args
         assert 'fixture-thread' in args, args
-        assert 'sandbox_mode="read-only"' in args, args
 
 first_review_args = (root / 'calls' / 'call-8.args').read_text(encoding='utf-8').splitlines()
 first_review_prompt = (root / 'calls' / 'call-8.stdin').read_text(encoding='utf-8')
@@ -373,6 +379,7 @@ for args in (first_review_args, next_review_args, required_review_args, ready_re
     assert args[0:2] == ['exec', 'resume'], args
     assert 'fixture-thread' in args, args
     assert 'sandbox_mode="read-only"' in args, args
+    assert not any('council-proof' in arg for arg in args), args
 assert 'Review this prepared assignment' in first_review_prompt, first_review_prompt
 assert 'already been read in earlier explicit turns' in first_review_prompt, first_review_prompt
 assert 'at most 6 command_execution calls total' in first_review_prompt, first_review_prompt
