@@ -227,7 +227,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
             assignment=['sol=correctness-boundaries', 'second=security-state-api',
                         'third=concurrency-resources-performance',
                         'fourth=tests-observability-maintenance-regression'],
-            full_seat=['fourth'], plan=None, plan_sha256=None,
+            full_seat='fourth', plan=None, plan_sha256=None,
         )
         with (contextlib.chdir(fixture.root), contextlib.redirect_stdout(io.StringIO()),
               patch.dict(os.environ, fixture.env),
