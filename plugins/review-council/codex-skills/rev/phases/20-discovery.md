@@ -18,10 +18,13 @@ rounds. Run these panels in order:
    proves it remains current after triage; otherwise deal the four bundles across one full panel over the latest
    material state. Prioritize changes
    since the last completed panel and trace their consumers; re-read cumulative code
-   where the interaction requires it. `--phase verification` adds to every seat:
-   Sibling-site completeness: for each fix commit since the base, name the rule it
-   applies and search the repository for sites, arms, realms, callers and copies
-   (tests, JSDoc, docs) the rule reaches but the commit missed.
+   where the interaction requires it. With prepared evidence, `--phase verification`
+   adds to every seat: Sibling-site completeness: for each fix commit that affects
+   your assigned patch, name the rule it applies and search the repository for sites,
+   arms, realms, callers and copies (tests, JSDoc, docs) the rule reaches but the
+   commit missed. Without prepared evidence, the check starts from each fix commit
+   since the base. `--vacuity` checks every assertion changed in the same assigned patch
+   or the whole diff in legacy mode.
 
 The four risk and verification bundles are `correctness-boundaries`,
 `security-state-api`, `concurrency-resources-performance`, and
