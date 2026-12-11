@@ -11,16 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c581bef9d4219de553ef88fc6fbb4409aa011c2d
+          ref: bf9ffd0b0ea71f042f19203ea1de3b1ec9d97c43
           persist-credentials: false
       - name: Confirm the status regression fails on unchanged implementation
         env:
           REVIEW_COUNCIL_HOST: codex
         run: |
-          test "$(git rev-parse HEAD)" = c581bef9d4219de553ef88fc6fbb4409aa011c2d
+          test "$(git rev-parse HEAD)" = bf9ffd0b0ea71f042f19203ea1de3b1ec9d97c43
           result=0
           bash plugins/review-council/tests/run-tests.sh status_detects_dead_cli_launches > "$RUNNER_TEMP/status-result.log" 2>&1 || result=$?
           cat "$RUNNER_TEMP/status-result.log"
           test "$result" = 1
-          grep -F 'FAIL a process lookup timeout leaves the seat status unknown' "$RUNNER_TEMP/status-result.log"
+          grep -F 'FAIL a terminated process lookup leaves the seat status unknown' "$RUNNER_TEMP/status-result.log"
           grep -F 'ok   a subsequent process lookup can confirm the reviewer is still running' "$RUNNER_TEMP/status-result.log"
