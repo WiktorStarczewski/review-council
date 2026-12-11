@@ -273,6 +273,7 @@ t-seat.sh::test_seat_codex_keeps_the_reads_beside_a_failed_command_over_32_kib	2
 t-seat.sh::test_seat_codex_prepared_stage_refusal_is_a_hard_audit_failure	2	normal
 t-seat.sh::test_seat_codex_review_turn_refusal_is_a_hard_audit_failure	2	normal
 t-seat.sh::test_seat_codex_findings_turn_refusal_is_a_hard_audit_failure	2	normal
+t-seat.sh::test_seat_codex_audits_the_final_turn_even_when_its_read_is_allowed	2	normal
 t-seat.sh::test_seat_codex_runs_at_the_maximum_window_unless_switched_off	2	normal
 t-seat.sh::test_seat_codex_prepared_proof_batches_respect_per_read_and_turn_limits	1	normal
 t-seat.sh::test_seat_codex_prepares_window_mode_patch_reads	1	normal

@@ -1213,6 +1213,23 @@ test_seat_codex_findings_turn_refusal_is_a_hard_audit_failure() {
   )
 }
 
+test_seat_codex_audits_the_final_turn_even_when_its_read_is_allowed() {
+  ( local _path="$PATH"; seat_env
+    local R="$T/allowed-final-read-root" S="$T/allowed-final-read-session" target
+    seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
+    target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
+      "$S/r1-codex-luna.prompt.md")
+    mkdir -p "$S/calls"; : > "$S/calls.log"
+    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" SHIM_FINDINGS_ALLOWED_READ="$target" \
+      SHIM_STAGE_DIR="$S/calls" SHIM_CALLS_FILE="$S/calls.log" \
+      "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
+    assert_eq "even an allowed command cannot be used in the findings turn" "$?" 1
+    assert_grep "a final turn with an allowed command still receives a full replay" \
+      "$S/r1-codex-luna.read-audit.json" '"status":"valid"'
+    seat_env_reset "$_path"
+  )
+}
+
 test_seat_codex_runs_at_the_maximum_window_unless_switched_off() {
   ( local _path="$PATH"; seat_env
     local R="$T/raised-root" S="$T/raised-session" target run switch
