@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.1
+
+- Scope import investigation in the shared evidence index to each reviewer's assigned changes.
+
 ## 0.11.0
 
 - Ground review findings in reachable behavior, concrete maintenance costs, and the smallest complete fix.

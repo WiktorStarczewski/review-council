@@ -1071,7 +1071,7 @@ class AgyHostTests(unittest.TestCase):
         agy_text = agy_index.decode('utf-8')
         for heading in (
             'Symbols:', 'Call Sites:', 'Related Tests:',
-            'Unresolved or aliased import proof obligations:', 'Gates:', 'Instructions:',
+            'Unresolved or aliased imports:', 'Gates:', 'Instructions:',
         ):
             self.assertIn(heading, agy_text)
         self.assertEqual(agy_text.count('Omitted:'), 6)

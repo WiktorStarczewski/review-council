@@ -1116,7 +1116,7 @@ def bounded_navigation_markdown():
         assert len(packet) <= 16384
         assert text.count('Omitted:') == len(sections)
         assert all(limitation in text for limitation in data['limitations'])
-        labels = {section: ('Unresolved or aliased import proof obligations'
+        labels = {section: ('Unresolved or aliased imports'
                             if section == 'unresolved_imports'
                             else section.replace('_', ' ').title())
                   for section in sections}
