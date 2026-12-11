@@ -1725,9 +1725,13 @@ def verification_capacity_partitions_connected_specialist():
         wire = json.loads(packed)
         assert wire['source_context']['schema_version'] == 6, 'wrong fallback wire version'
         assert module.expand_manifest(wire) == expanded, 'v6 changed the source proof'
-        packet = next(packet for packet in wire['source_context']['seats'].values()
-                      if packet['omitted_source_ranges'])
-        row = packet['omitted_source_ranges'][0]
+        ranges = []
+        for packet in wire['source_context']['seats'].values():
+            ranges.extend(packet['omitted_source_ranges'])
+            ranges.extend(packet['required_source_ranges'])
+            ranges.extend(row for shard in packet['shards'] for row in shard['ranges'])
+        assert ranges, 'v6 fixture has no source ranges'
+        row = ranges[0]
         for invalid in (True, -1, len(wire['source_context']['source_paths']), 'main.py'):
             row['path'] = invalid
             try:
