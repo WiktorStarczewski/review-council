@@ -164,7 +164,7 @@ test_prompt_evidence_contract() {
           ;;
       esac
       assert_grep "$seat review keeps required evidence and call limits fail-closed" "$prompt" \
-        'unread assigned evidence or an exhausted review-call budget still requires an INCOMPLETE PROOF result'
+        '[Uu]nread assigned evidence or an exhausted review-call budget still requires an INCOMPLETE PROOF result'
       assert_grep "$seat prompt gives one explicit post-patch evidence order" "$prompt" \
         '^Post-patch evidence order: read every listed source-context packet and required source segment in exact order before the evidence index or original source\.$'
       assert_grep "$seat prompt makes the evidence index a numbered required read" "$prompt" \
