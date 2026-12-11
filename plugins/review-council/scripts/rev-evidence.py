@@ -9371,8 +9371,16 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         for seat, assignment in scopes.items():
             share_of = assignment.get('share_of')
             budget = share_budgets[share_of] if share_of in share_budgets else budgets[seat]
+            if budget is None:
+                continue
             projected = task_capacity['seats'][seat].get('projected_context_tokens')
-            if budget is not None and projected > budget:
+            if can_partition and assignment['adapter'] == 'codex':
+                # Count the launcher's hash cost without changing recorded capacity projections.
+                rate = context_budget.PACKET_BYTES_PER_TOKEN
+                projected += math.ceil(sum(
+                    context_budget.context_tokens(source_artifacts[shard['artifact']], rate) - shard['bytes'] / rate
+                    for shard in data['source_context']['seats'][seat]['shards']))
+            if projected > budget:
                 yield seat, projected, budget
 
     def split_overflows(overflows):
