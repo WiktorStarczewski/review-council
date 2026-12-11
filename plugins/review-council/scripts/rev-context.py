@@ -102,7 +102,7 @@ def launch_state_with_mtime(path):
                                  capture_output=True, text=True, errors='replace', timeout=2,
                                  env={**os.environ, 'LC_ALL': 'C'})
     except (OSError, subprocess.SubprocessError):
-        return 'interrupted', started
+        return 'process status unavailable', started
     state = ('running' if process.returncode == 0
              and process.stdout.strip() == rows[2].strip() else 'interrupted')
     return state, started
