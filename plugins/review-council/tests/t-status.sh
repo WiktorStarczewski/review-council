@@ -84,6 +84,22 @@ JSON
   assert_grep "session can opt out of default progress ticks" "$T/brief.json" '"status_tick": false'
 }
 
+test_status_reports_provider_rate_limit() {
+  local S="$T/status-rate-limit"; mkdir -p "$S"
+  "$SCRIPTS/rev-state.sh" "$S" round=1 min_rounds=1 phase=collect 'seats=["codex-luna"]' >/dev/null
+  rc_write_live_launch_marker "$S/r1-codex-luna.started"
+  printf '%s\n' 'exec: cat prepared-evidence.json' \
+    'error: Reconnecting 1/5 after status 429 Too Many Requests from https://provider.invalid/private' > "$S/r1-codex-luna.log"
+  "$SCRIPTS/rev-status.sh" "$S" > "$T/rate-limit-line"
+  assert_grep "active seat names the current HTTP backoff" "$T/rate-limit-line" 'codex-luna is waiting on the provider after HTTP 429'
+  assert_nogrep "status does not relay the transport payload" "$T/rate-limit-line" 'provider\.invalid|/private'
+
+  printf '%s\n' 'end usage={"output_tokens":429}' >> "$S/r1-codex-luna.log"
+  "$SCRIPTS/rev-status.sh" "$S" > "$T/recovered-limit-line"
+  assert_nogrep "a finished turn clears backoff even with token count 429" "$T/recovered-limit-line" 'HTTP 429'
+  assert_grep "completed tool action remains visible" "$T/recovered-limit-line" 'cat prepared-evidence.json'
+}
+
 test_status_detects_dead_cli_launches() {
   local S="$T/status-dead-launch"; mkdir -p "$S"
   "$SCRIPTS/rev-state.sh" "$S" round=1 min_rounds=1 phase=collect \
