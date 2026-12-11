@@ -1988,15 +1988,17 @@ assert [row['token'] for row in m['plan']['clusters'][0]['paths']] == [
     'src/service.ts', 'src/helper.ts', 'tests/service.test.ts']
 PY
     assert_eq "one-seat plan evidence routes every cluster to the completeness seat" "$?" 0
-    local prompt
-    prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 1p sol plan-completeness plan \
-      --plan "$S/r1p-plan.md" --evidence "$manifest") || return
-    printf '%s\n' '{"summary":"checked","findings":[]}' > "$S/r1p-sol.json"
-    printf '0\n' > "$S/r1p-sol.exit"
-    python3 - "$manifest" "$S/r1p-sol.stream.ndjson" "$R" "$SCRIPTS/rev-evidence.py" <<'PY'
+    seal_test_plan() {
+      local label="$1" prepared="$2" prompt
+      prompt=$("$SCRIPTS/rev-prompt.sh" "$S" "$label" sol plan-completeness plan \
+        --plan "$S/r$label-plan.md" --evidence "$prepared") || return
+      printf '%s\n' '{"summary":"checked","findings":[]}' > "$S/r$label-sol.json"
+      printf '0\n' > "$S/r$label-sol.exit"
+      python3 - "$prepared" "$S/r$label-sol.stream.ndjson" "$R" "$SCRIPTS/rev-evidence.py" <<'PY'
 import hashlib, importlib.util, json, pathlib, re, shlex, sys
 m = json.load(open(sys.argv[1])); out = pathlib.Path(sys.argv[2]); root = pathlib.Path(sys.argv[3])
 session = pathlib.Path(sys.argv[1]).parent; assignment = m['assignments']['sol']; events = []
+prefix = 'r' + m['label']
 def call(identity, path, output, command=None):
     command = command or 'cat -- ' + str(path)
     events.extend([
@@ -2020,9 +2022,9 @@ for index, row in enumerate(context['required_source_ranges'], 1):
     for segment in row['segments']:
         path = session / segment['artifact']
         call('segment-%d-%d' % (index, segment['index']), path, path.read_text())
-index = session / 'r1p-evidence.md'; call('evidence-index', index, index.read_text())
+index = session / (prefix + '-evidence.md'); call('evidence-index', index, index.read_text())
 if context['source_read_required']:
-    prompt = (session / 'r1p-sol.prompt.md').read_text()
+    prompt = (session / (prefix + '-sol.prompt.md')).read_text()
     target = re.search(r'^Required post-index original-source target: (.+):(\d+)-(\d+) '
                        r'tree (\w+) blob (\w+) content SHA-256 (\w+) reasons ', prompt, re.M)
     assert target
@@ -2042,12 +2044,14 @@ if context['source_read_required']:
              + ' | ' + shlex.join(['sed', '-n', f'{first},{last}p']))
 out.write_text(''.join(json.dumps(event) + '\n' for event in events))
 PY
-    python3 "$SCRIPTS/lib/review-read-audit.py" audit --adapter codex \
-      --raw "$S/r1p-sol.stream.ndjson" --prompt "$prompt" --root "$R" --session "$S" \
-      --out "$S/r1p-sol.read-audit.json" >/dev/null || return
+      python3 "$SCRIPTS/lib/review-read-audit.py" audit --adapter codex \
+        --raw "$S/r$label-sol.stream.ndjson" --prompt "$prompt" --root "$R" --session "$S" \
+        --out "$S/r$label-sol.read-audit.json" >/dev/null || return
+    }
+    seal_test_plan 1p "$manifest" || return
     assert_exit "one-seat plan prompt authorizes exactly its manifest artifacts" 0 \
       python3 "$SCRIPTS/lib/review-read-audit.py" validate-prompt \
-        --root "$R" --session "$S" --manifest "$manifest" --seat sol --prompt "$prompt"
+        --root "$R" --session "$S" --manifest "$manifest" --seat sol --prompt "$S/r1p-sol.prompt.md"
     python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p > "$T/plan-single-verify.out" \
       2> "$T/plan-single-verify.err"
     assert_eq "verify-panel certifies a one-seat plan panel" "$?" 0
@@ -2079,6 +2083,41 @@ m = json.load(open(sys.argv[1]))
 assert m['assignments']['sol']['plan_clusters'] == ['C-02'], m['assignments']['sol']['plan_clusters']
 PY
     assert_eq "the revised plan requires fresh source proof only for its edited cluster" "$?" 0
+    seal_test_plan 1p2 "$revised" || return
+    assert_grep "the revised prompt names its reused cluster" "$S/r1p2-sol.prompt.md" 'Prior audited cluster proof: C-01'
+    assert_nogrep "the revised prompt omits the carried cluster's required search" "$S/r1p2-sol.prompt.md" 'Prepared cluster sibling search: C-01'
+    assert_exit "the revised plan certifies with valid predecessor and current audits" 0 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    "$SCRIPTS/rev-state.sh" "$S" phase=triage round=1 open.P0=0 open.P1=2 open.P2=0 >/dev/null || return
+    "$SCRIPTS/rev-state.sh" "$S" phase=plan round=1p 'seats=["sol"]' >/dev/null || return
+    "$SCRIPTS/rev-state.sh" "$S" phase=plan round=1p2 'seats=["sol"]' >/dev/null || return
+    assert_exit "the fix gate accepts a fully verified shortened revision" 0 \
+      "$SCRIPTS/rev-state.sh" "$S" phase=fix
+    cp "$S/r1p-sol.read-audit.json" "$T/plan-single-prior-audit.json"
+    printf '\n' >> "$S/r1p-sol.read-audit.json"
+    assert_exit "changing an inherited audit invalidates the shortened plan" 2 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    assert_exit "the fix gate refuses stale inherited proof despite the current successful exit" 2 \
+      "$SCRIPTS/rev-state.sh" "$S" phase=fix
+    cp "$T/plan-single-prior-audit.json" "$S/r1p-sol.read-audit.json"
+
+    replace_literal "$R/src/sibling.ts" ' = 2;' ' = 3;' || return
+    assert_exit "changing the frozen source invalidates the shortened plan" 2 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    replace_literal "$R/src/sibling.ts" ' = 3;' ' = 2;' || return
+    replace_literal "$S/fix-plan.md" '## C-01' $'Shared invariant: use one shared check.\n\n## C-01' || return
+    hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+    local full
+    full=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p3 \
+      --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+      --full-seat sol --assignment sol=plan-completeness) || return
+    python3 - "$full" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['assignments']['sol']['plan_clusters'] == ['C-01', 'C-02']
+assert 'reuse' not in m['plan']
+PY
+    assert_eq "a changed common invariant restores full plan review" "$?" 0
   )
 }
 

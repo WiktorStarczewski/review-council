@@ -4404,6 +4404,102 @@ def plan_closure_paths(clusters, dependencies, changed):
     return sorted(closure)
 
 
+def plan_sections(raw):
+    headings = list(re.finditer(rb'(?m)^##[ \t]+(C-[A-Za-z0-9][A-Za-z0-9-]*)\b[^\n]*$', raw))
+    sections = {}
+    for heading, following in zip(headings, headings[1:] + [None]):
+        start = heading.start()
+        end = following.start() if following else len(raw)
+        sections[heading[1].decode('ascii')] = (
+            raw[start:end], raw.count(b'\n', 0, start) + 1,
+            raw.count(b'\n', 0, end) + int(raw[end - 1:end] != b'\n'))
+    return raw[:headings[0].start()] if headings else raw, sections
+
+
+def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence, seen=None):
+    match = re.fullmatch(r'([0-9]+p)([2-9]|[1-9][0-9]+)', label)
+    if match is None or len(clusters) < 2:
+        return None
+    root, generation = match.groups()
+    number = int(generation) - 1
+    previous_label = root + (str(number) if number > 1 else '')
+    previous_name = f'r{previous_label}-evidence.manifest.json'
+    try:
+        prior, prior_hash = validated_manifest(
+            session / previous_name, fresh=False, seen=seen, replay_plan_searches=False)
+        if (prior['phase'] != 'plan' or prior['schema_version'] != 4
+                or prior.get('unenforced_seats') or prior['mechanical_owner'] != seat
+                or set(prior['assignments']) != {seat}
+                or any(prior.get(key) != value for key, value in boundary.items())):
+            return None
+        previous_plan = prior['plan']
+        previous = {cluster['id']: cluster for cluster in previous_plan['clusters']}
+        old_prefix, old = plan_sections((session / previous_plan['artifact']).read_bytes())
+        prefix, current = plan_sections(raw)
+        if (prefix != old_prefix or list(old) != list(previous) or list(current) != list(old)
+                or list(current) != [cluster['id'] for cluster in clusters]):
+            return None
+        if any(len(re.findall(rb'(?im)^Interacts with:[ \t]*none\.?[ \t]*$', entry[0])) != 1
+               for entry in [*old.values(), *current.values()]):
+            return None
+        refreshed = [cluster['id'] for cluster in clusters
+                     if current[cluster['id']][0] != old[cluster['id']][0]]
+        carried = [cluster for cluster in clusters if cluster['id'] not in refreshed]
+        if not refreshed or not carried:
+            return None
+
+        def comparable(cluster):
+            return {**cluster, 'search_proof': {key: value for key, value in
+                    cluster['search_proof'].items() if key != 'artifact'}}
+
+        if any(comparable(cluster) != comparable(previous[cluster['id']]) for cluster in carried):
+            return None
+
+        def cluster_paths(group):
+            group = list(group)
+            return {path for cluster in group for path in cluster['search_proof']['paths']} | {
+                row['path'] for cluster in group for row in cluster['paths']}
+
+        affected = cluster_paths(cluster for cluster in clusters if cluster['id'] in refreshed)
+        affected |= cluster_paths(previous[cluster_id] for cluster_id in refreshed)
+        protected = cluster_paths(carried)
+        neighbours = {}
+        for edge in evidence['dependencies']:
+            source, target = edge['source'], edge['target']
+            neighbours.setdefault(source, set()).add(target)
+            neighbours.setdefault(target, set()).add(source)
+        connected = affected.copy()
+        pending = list(connected)
+        while pending:
+            for path in neighbours.get(pending.pop(), ()):
+                if path not in connected:
+                    connected.add(path)
+                    pending.append(path)
+        if (connected & protected or any(row['path'] in connected | protected
+                                        for row in evidence['unresolved_imports'])):
+            return None
+
+        hashes = validate_results(session, prior, prior_hash)
+        result_path = session / f'r{previous_label}-{seat}.json'
+        result_raw = attempt_module().private_bytes(result_path)
+        if digest(result_raw) != hashes[result_path.name]:
+            return None
+        # Every prior objection must face the current reviewer. Ambiguous findings
+        # make the whole plan fresh, including citations that span more than one cluster.
+        for finding in json.loads(result_raw)['findings']:
+            if finding['file'] == previous_plan['artifact']:
+                if not any(old[cluster_id][1] <= finding['line_start']
+                           <= finding['line_end'] <= old[cluster_id][2]
+                           for cluster_id in refreshed):
+                    return None
+            elif finding['file'] not in affected:
+                return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError):
+        return None
+    return {'manifest': previous_name, 'manifest_sha256': prior_hash,
+            'results': hashes, 'clusters': [cluster['id'] for cluster in carried]}
+
+
 def markdown(data, total_limit=NAVIGATION_TOTAL_LIMIT):
     sections = []
     for section in ('symbols', 'call_sites', 'related_tests', 'unresolved_imports', 'gates', 'instructions'):
@@ -7493,7 +7589,8 @@ def validate_patch_sets(session, manifest, expected_artifacts):
             raise ValueError('patch chunks do not reconstruct assigned patch: ' + set_id)
 
 
-def validate_plan(session, manifest, evidence, check_source, replay_searches=True):
+def validate_plan(session, manifest, evidence, check_source, replay_searches=True,
+                  offline=False, seen=None):
     plan = manifest.get('plan')
     if (manifest['schema_version'] not in (3, 4)
             or evidence.get('plan') != plan or not isinstance(plan, dict)):
@@ -7502,6 +7599,8 @@ def validate_plan(session, manifest, evidence, check_source, replay_searches=Tru
                  'closure_paths'}
     if manifest['schema_version'] == 4:
         plan_keys |= {'routing_version', 'delta_mode', 'delta_reason', 'common_artifacts'}
+        if 'reuse' in plan:
+            plan_keys.add('reuse')
     if set(plan) != plan_keys:
         raise ValueError('invalid plan manifest structure')
     if manifest['schema_version'] == 4:
@@ -7604,6 +7703,26 @@ def validate_plan(session, manifest, evidence, check_source, replay_searches=Tru
     roster_order = [row['seat'] for row in roster['seats']
                     if row.get('seat') in assignments]
     ordered_assignments = {seat: assignments[seat] for seat in roster_order}
+    carried = set()
+    if 'reuse' in plan:
+        reuse = plan['reuse']
+        owner = manifest['mechanical_owner']
+        if (not isinstance(reuse, dict) or set(reuse) != {
+                'manifest', 'manifest_sha256', 'results', 'clusters'}
+                or set(assignments) != {owner} or manifest.get('unenforced_seats')
+                or 'plan_clusters' not in assignments[owner]
+                or not isinstance(reuse['clusters'], list)
+                or not reuse['clusters'] or len(reuse['clusters']) >= len(ids)
+                or not all(isinstance(cluster_id, str) for cluster_id in reuse['clusters'])
+                or reuse['clusters'] != [cluster_id for cluster_id in ids if cluster_id in reuse['clusters']]):
+            raise ValueError('invalid plan cluster reuse')
+        carried = set(reuse['clusters'])
+        if not offline:
+            boundary = {key: manifest[key] for key in
+                        ('snapshot_tree', 'base_tree', 'scope', 'source', 'inputs', 'instructions')}
+            if reuse != plan_reuse_reference(
+                    session, manifest['label'], raw, clusters, boundary, owner, evidence, seen):
+                raise ValueError('plan cluster reuse proof is missing, stale, or no longer independent')
     if any('plan_clusters' in assignment for assignment in assignments.values()):
         if manifest['schema_version'] == 4:
             expected_assignments, expected_delta = split_plan_cluster_assignments(
@@ -7613,7 +7732,8 @@ def validate_plan(session, manifest, evidence, check_source, replay_searches=Tru
                 ordered_assignments, manifest['mechanical_owner'], clusters)
             expected_delta = None
         for seat, assignment in assignments.items():
-            if assignment.get('plan_clusters') != expected_assignments[seat]:
+            if assignment.get('plan_clusters') != [
+                    cluster_id for cluster_id in expected_assignments[seat] if cluster_id not in carried]:
                 raise ValueError('invalid plan cluster assignment: ' + seat)
             if (expected_delta is not None
                     and assignment.get('delta_clusters') != expected_delta[seat]):
@@ -8149,7 +8269,8 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
     elif manifest['predecessor'] is not None:
         raise ValueError('predecessor only belongs to delta verification or schema-4 plan evidence')
     if phase == 'plan':
-        validate_plan(session, manifest, evidence, fresh and not offline, replay_plan_searches)
+        validate_plan(session, manifest, evidence, fresh and not offline, replay_plan_searches,
+                      offline=offline, seen=seen)
     stored_rows = stored_capacity.get('seats') if isinstance(stored_capacity, dict) else None
     projected = isinstance(stored_rows, dict) and any(
         isinstance(row, dict) and 'projected_context_tokens' in row for row in stored_rows.values())
@@ -8983,6 +9104,9 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
 
 def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False,
                     cumulative_source=None, compact_navigation_packets=False):
+    full_plan_review = getattr(args, 'full_plan_review', False)
+    if full_plan_review and args.phase != 'plan':
+        raise ValueError('--full-plan-review belongs only to plan evidence')
     parent_value = getattr(args, 'parent_assignment', None)
     progress = prepare_pr_progress(args, session)
     if parent_value is None or progress is not None:
@@ -9364,9 +9488,19 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         fallback = 'no semantic components'; use_delta = False
     if use_delta:
         reuse_patch_navigation = False
+    reuse = None
     if args.phase == 'plan':
         plan_assignments, plan_delta_assignments = split_plan_cluster_assignments(
             chosen, owner, plan_clusters)
+        owner_row = next(row for row in roster['seats'] if row['seat'] == owner)
+        if not full_plan_review and len(chosen) == 1 and not unenforced_adapter(owner_row['adapter']):
+            boundary = {'snapshot_tree': snapshot, 'base_tree': base_tree, 'scope': repo.selected,
+                        'source': source, 'inputs': inputs, 'instructions': data['instructions']}
+            reuse = plan_reuse_reference(
+                session, args.label, plan_raw, plan_clusters, boundary, owner, data)
+            if reuse:
+                plan_assignments[owner] = [cluster_id for cluster_id in plan_assignments[owner]
+                                           if cluster_id not in reuse['clusters']]
         components = plan_components_for(
             basis, data['dependencies'], chosen, owner, plan_clusters,
             cluster_assignments=plan_assignments)
@@ -9479,6 +9613,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
                         'routing_version': 1, 'delta_mode': plan_delta_mode,
                         'delta_reason': plan_delta_reason,
                         'common_artifacts': [prefix + '-evidence.md']}
+        if reuse:
+            data['plan']['reuse'] = reuse
     shares = {}
     share_budgets = {}
     partitioned_shares = False
@@ -9893,6 +10029,10 @@ def render_seat(manifest, mh, seat, plan_source, snapshot_entries=None):
     if manifest['phase'] == 'plan':
         plan = manifest['plan']
         print('Immutable plan snapshot SHA-256: ' + plan['sha256'])
+        if 'reuse' in plan:
+            print('Prior audited cluster proof: ' + ', '.join(plan['reuse']['clusters']) + '.')
+            print('Review the revised clusters and check their interaction with the full inline plan. '
+                  'Report any shared rule or dependency that requires reopening a carried cluster.')
         cluster_ids = set(assignment.get('plan_clusters', [
             cluster['id'] for cluster in plan['clusters']]))
         for cluster in (cluster for cluster in plan['clusters']
@@ -10272,6 +10412,8 @@ def verify_panel(args):
     data = {'manifest': f'r{args.label}-evidence.manifest.json',
             'manifest_sha256': mh, 'phase': manifest['phase'], 'results': results,
             'advisories': selected_advisories(session, manifest, generations)}
+    if manifest.get('plan', {}).get('reuse'):
+        data['plan_reuse'] = manifest['plan']['reuse']
     if verdicts:
         data['unenforced_audits'] = verdicts
     if generations is not None:
@@ -10586,6 +10728,7 @@ def main():
     prep.add_argument('--head'); prep.add_argument('--assignment', action='append', default=[])
     prep.add_argument('--full-seat')
     prep.add_argument('--plan'); prep.add_argument('--plan-sha256')
+    prep.add_argument('--full-plan-review', action='store_true')
     prep.add_argument('--parent-assignment')
     prep.add_argument('--same-model-retry', action='store_true',
                       help='Prepare one explicitly authorized exact-model retry of a failed original assignment.')
