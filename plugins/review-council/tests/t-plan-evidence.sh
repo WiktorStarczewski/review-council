@@ -1934,13 +1934,16 @@ test_plan_single_seat_panel_certifies() {
     printf 'export function helper() { return 1; }\n' > "$R/src/helper.ts"
     printf 'import { helper } from "./helper";\nexport function runService() { return helper(); }\n' > "$R/src/service.ts"
     printf 'import { runService } from "../src/service";\ntest("service", () => runService());\n' > "$R/tests/service.test.ts"
+    printf 'export const siblingLimit = 1;\n' > "$R/src/sibling.ts"
+    printf 'import { siblingLimit } from "../src/sibling";\ntest("limit", () => siblingLimit);\n' > "$R/tests/sibling.test.ts"
     git -C "$R" add . && git -C "$R" commit -qm "single plan base"
     local base; base=$(git -C "$R" rev-parse HEAD)
     replace_literal "$R/src/helper.ts" 'return 1' 'return 2' || return
     replace_literal "$R/src/service.ts" 'helper();' 'helper() + 1;' || return
+    replace_literal "$R/src/sibling.ts" ' = 1;' ' = 2;' || return
     printf "REV_BASE='%s'\nREV_BRANCH='feature'\nREV_DEFAULT='main'\nREV_ROOT='%s'\nREV_SCOPE='branch'\n" \
       "$base" "$R" > "$S/scope.env"
-    printf '%s\n' src/helper.ts src/service.ts > "$S/files.txt"; : > "$S/untracked.txt"
+    printf '%s\n' src/helper.ts src/service.ts src/sibling.ts > "$S/files.txt"; : > "$S/untracked.txt"
     printf '%s\n' '{"seats":[{"seat":"sol","adapter":"codex"},{"seat":"terra","adapter":"codex"},{"seat":"opus","adapter":"claude"},{"seat":"sonnet","adapter":"claude"}]}' > "$S/roster.json"
     cat > "$S/fix-plan.md" <<'EOF'
 ## C-01 - keep service results stable
@@ -1948,8 +1951,17 @@ Findings: F-001 (P1)
 Rule: Wait 600 ms, then 3 s, before client.sync; keep try/catch around onStage('submitting')/markSubmitting.
 Sites: src/service.ts:1-2, src/helper.ts:1 (found by: grep --exclude-dir=.git --null -r -n -- 'helper' .)
 Must not: Change unrelated exports.
+Interacts with: none.
 Test: tests/service.test.ts:1-2 - client.sync after 600 ms skips try/catch in onStage(a)/b (fails today).
 Prediction: reverting the guard fails tests/service.test.ts at "client.sync after 600 ms skips try/catch in onStage(a)/b", because the retry fires again after the parking await.
+
+## C-02 - enforce the sibling limit
+Findings: F-002 (P1)
+Rule: Check the sibling limit at entry.
+Sites: src/sibling.ts:1 (found by: grep --exclude-dir=.git --null -r -n -- 'siblingLimit' .)
+Interacts with: none.
+Test: tests/sibling.test.ts:2 - checks the limit.
+Prediction: reverting the entry check fails the assertion "limit" by accepting a value above the limit.
 EOF
     local hash manifest
     hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
@@ -1967,7 +1979,7 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert list(m['assignments']) == ['sol'], m['assignments']
 sol = m['assignments']['sol']
-assert sol['scope'] == 'full' and sol['plan_clusters'] == ['C-01'] and sol['delta_clusters'] == []
+assert sol['scope'] == 'full' and sol['plan_clusters'] == ['C-01', 'C-02'] and sol['delta_clusters'] == []
 assert m['mechanical_owner'] == 'sol' and m['components']
 assert all(component['specialists'] == [] for component in m['components'])
 assert sol['components'] == [component['id'] for component in m['components']]
@@ -2054,6 +2066,19 @@ assert profile['valid_manifests'] == 1 and not profile['invalid_manifests'], pro
 assert profile['plan_specialist_patch_words'] == 0, profile
 PY
     assert_eq "profile reads a one-seat plan manifest" "$?" 0
+
+    replace_literal "$S/fix-plan.md" 'Check the sibling limit at entry.' 'Check the sibling limit before the result leaves the function.' || return
+    hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+    local revised
+    revised=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p2 \
+      --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+      --full-seat sol --assignment sol=plan-completeness) || return
+    python3 - "$revised" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['assignments']['sol']['plan_clusters'] == ['C-02'], m['assignments']['sol']['plan_clusters']
+PY
+    assert_eq "the revised plan requires fresh source proof only for its edited cluster" "$?" 0
   )
 }
 

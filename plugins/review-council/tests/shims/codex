@@ -220,6 +220,25 @@ PY
         fi
         ;;
       staged-audit:findings.schema.json)
+        if [ -n "${SHIM_PROVISIONAL_FINDINGS:-}" ]; then
+          if [[ "$STDIN" == Citation\ repair:* ]]; then
+            python3 - "$STDIN" <<'PY_CITATION'
+import json
+import re
+import subprocess
+import sys
+
+for index, command in enumerate(re.findall(r'^Read exactly: (sed -n 1,1p a\.txt)$', sys.argv[1], re.M)):
+    output = subprocess.check_output(['bash', '-c', command], text=True)
+    item = {'id': f'citation-{index}', 'type': 'command_execution', 'command': command}
+    print(json.dumps({'type': 'item.started', 'item': item}))
+    print(json.dumps({'type': 'item.completed', 'item': dict(item, aggregated_output=output, exit_code=0)}))
+PY_CITATION
+          fi
+          fixture_output "$SHIM_PROVISIONAL_FINDINGS"
+          printf '%s\n' '{"type":"turn.completed"}'
+          exit 0
+        fi
         if [ "${SHIM_FINDINGS_UNASSIGNED_READ:-0}" = 1 ] || [ -n "${SHIM_FINDINGS_ALLOWED_READ:-}" ]; then
           python3 - "$SHIM_STAGE_DIR/../r1-evidence.json" "${SHIM_FINDINGS_ALLOWED_READ:-}" <<'PY_SHIM'
 import json
