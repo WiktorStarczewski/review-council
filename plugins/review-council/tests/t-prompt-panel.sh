@@ -82,13 +82,13 @@ test_panel_verification_prompts_carry_sibling_site_check() {
 
     verification=$(panel_prompt_prepare "$S" 2 verification) || return
     prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 2 sol correctness-boundaries 'round focus' --evidence "$verification") || return
-    assert_eq "evidence verification prompt takes the phase from its manifest" \
-      "$(grep -Fxc -- "Round emphasis: round focus $check" "$prompt")" 1
+    assert_grep "evidence verification prompt takes the phase from its manifest" "$prompt" \
+      '^Round emphasis: round focus Sibling-site completeness:'
     "$SCRIPTS/rev-prompt.sh" "$S" 2 --panel "$TSV" --evidence "$verification" > "$T/panel-sibling-evidence.out" || return
     assert_eq "evidence verification panel renders four prompts" "$(grep -c . "$T/panel-sibling-evidence.out")" 4
     while IFS= read -r prompt; do
-      assert_eq "evidence verification panel prompt $(basename "$prompt") carries the sibling-site check" \
-        "$(grep -Fxc -- "Round emphasis: round focus $check" "$prompt")" 1
+      assert_grep "evidence verification panel prompt $(basename "$prompt") carries the sibling-site check" \
+        "$prompt" '^Round emphasis: round focus Sibling-site completeness:'
     done < "$T/panel-sibling-evidence.out"
 
     risk=$(panel_prompt_prepare "$S" 3 risk) || return
@@ -119,8 +119,8 @@ test_panel_verification_prompts_carry_sibling_site_check() {
       --parent-assignment 3:sol) || return
     prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 3x sonnet correctness-boundaries 'round focus' --phase verification \
       --evidence "$repair") || return
-    assert_eq "a repair of a verification panel keeps the sibling-site check" \
-      "$(grep -Fxc -- "Round emphasis: round focus $check" "$prompt")" 1
+    assert_grep "a repair of a verification panel keeps the sibling-site check" "$prompt" \
+      '^Round emphasis: round focus Sibling-site completeness:'
     prompt=$("$SCRIPTS/rev-prompt.sh" "$S" 3x sonnet correctness-boundaries 'round focus' --phase risk \
       --evidence "$repair") || return
     assert_eq "a repair of a risk panel has no sibling-site check" "$(grep -Fc 'Sibling-site completeness:' "$prompt")" 0
@@ -178,6 +178,62 @@ PY
       "$(grep -Fxc -- 'Round emphasis: round focus' "$prompt")" 1
     assert_eq "a repair covering discovery has no verification sibling-site check" \
       "$(grep -Fc 'Sibling-site completeness:' "$prompt")" 0
+  )
+}
+
+test_prompt_evidence_contract_scopes_verification_checks() {
+  ( local ROOT="$T/panel-scope-repo" S="$T/panel-scope-session" TSV="$T/panel-scope.tsv"
+    panel_prompt_fixture "$ROOT" "$S" "$TSV" || return
+    local module manifest specialist integration legacy
+    for module in alpha beta; do
+      printf 'def %s():\n    return 1\n' "$module" > "$ROOT/$module.py"
+      printf 'from %s import %s\n\ndef test_%s():\n    assert %s() == 1\n' \
+        "$module" "$module" "$module" "$module" > "$ROOT/test_$module.py"
+    done
+    git -C "$ROOT" add alpha.py beta.py test_alpha.py test_beta.py &&
+      git -C "$ROOT" commit -qm 'add independent test fixtures' || return
+    printf "REV_BASE='%s'\nREV_BRANCH='feature'\nREV_DEFAULT='main'\nREV_ROOT='%s'\nREV_SCOPE='branch'\n" \
+      "$(git -C "$ROOT" rev-parse HEAD)" "$ROOT" > "$S/scope.env"
+    for module in alpha beta; do
+      printf 'def %s():\n    return 2\n' "$module" > "$ROOT/$module.py"
+      printf 'from %s import %s\n\ndef test_%s():\n    assert %s() == 2\n' \
+        "$module" "$module" "$module" "$module" > "$ROOT/test_$module.py"
+    done
+    printf '%s\n' a.txt alpha.py beta.py test_alpha.py test_beta.py > "$S/files.txt"
+    manifest=$(panel_prompt_prepare "$S" 1 verification) || return
+    python3 - "$manifest" <<'PY'
+import json, sys
+from pathlib import Path
+
+assignments = json.loads(Path(sys.argv[1]).read_text())['assignments']
+for seat, scope, expected in [('sol', 'semantic', 1), ('sonnet', 'full', 2)]:
+    assignment = assignments[seat]
+    assert assignment['scope'] == scope, assignment
+    patch = Path(assignment['patch']).read_text()
+    tests = [name for name in ('alpha', 'beta') if f'diff --git a/test_{name}.py b/test_{name}.py' in patch]
+    assert len(tests) == expected, (seat, tests)
+PY
+    assert_eq "specialist patch includes one changed test and the integration patch includes both" "$?" 0
+    "$SCRIPTS/rev-prompt.sh" "$S" 1 --panel "$TSV" --evidence "$manifest" --vacuity >/dev/null || return
+    specialist="$S/r1-sol.prompt.md"
+    integration="$S/r1-sonnet.prompt.md"
+    assert_grep "specialist vacuity check is limited to its assigned patch" "$specialist" \
+      '^Check every assertion .*assigned patch'
+    assert_nogrep "specialist has no whole-diff vacuity check" "$specialist" \
+      '^Check every assertion the diff adds or edits'
+    assert_grep "specialist sibling search starts from its assigned patch" "$specialist" \
+      'Sibling-site completeness: .*assigned patch'
+    assert_grep "specialist still searches for relevant callers and copies" "$specialist" \
+      'search the repository for sites, arms, realms, callers and copies'
+    assert_grep "integration keeps the vacuity check over its full patch" "$integration" \
+      '^Check every assertion (the diff|.*assigned patch)'
+    assert_grep "integration keeps the sibling-site check" "$integration" 'Sibling-site completeness:'
+
+    legacy=$("$SCRIPTS/rev-prompt.sh" "$S" 2 sol correctness-boundaries 'round focus' \
+      --phase verification --vacuity) || return
+    assert_grep "legacy vacuity check covers the whole diff" "$legacy" '^Check every assertion the diff adds or edits'
+    assert_grep "legacy sibling search covers each fix commit" "$legacy" \
+      'Sibling-site completeness: for each fix commit since the base,'
   )
 }
 

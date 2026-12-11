@@ -64,7 +64,6 @@ for OUT in "${OUTS[@]}" ${RENDER_OUT:+"$RENDER_OUT"}; do
   rm -f -- "$OUT" 2>/dev/null || die "cannot remove stale prompt: $OUT"
 done
 PHASE=""; VAC=0; RO=""; PLAN=""; PRF=""; EVIDENCE=""
-SIBLING_SITE_CHECK="Sibling-site completeness: for each fix commit since the base, name the rule it applies and search the repository for sites, arms, realms, callers and copies (tests, JSDoc, docs) the rule reaches but the commit missed."
 while [ $# -gt 0 ]; do
   case "$1" in
     --phase) PHASE=${2:?}; shift 2;;
@@ -76,6 +75,15 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1";;
   esac
 done
+FIX_COMMIT_SCOPE="each fix commit since the base"
+ASSERTION_SCOPE="the diff"
+TEST_SCOPE=""
+if [ -n "$EVIDENCE" ]; then
+  FIX_COMMIT_SCOPE="each fix commit that affects your assigned patch"
+  ASSERTION_SCOPE="your assigned patch"
+  TEST_SCOPE=" in that patch"
+fi
+SIBLING_SITE_CHECK="Sibling-site completeness: for $FIX_COMMIT_SCOPE, name the rule it applies and search the repository for sites, arms, realms, callers and copies (tests, JSDoc, docs) the rule reaches but the commit missed."
 case "$PHASE" in
   ''|discovery|risk|verification|repair|plan|numeric) ;;
   *) die "--phase must be discovery, risk, verification, repair, plan, or numeric: $PHASE";;
@@ -822,9 +830,11 @@ EOC
     echo "Use this digest only to avoid duplicate work. Never infer that an uncited area was already reviewed."; echo
   fi
   if [ "$VAC" = 1 ]; then
+    echo "## Vacuity check (tests are touched)"
+    printf 'Check every assertion %s adds or edits for VACUITY: would it still pass if the behaviour it names were deleted? For each new or changed test%s, ' \
+      "$ASSERTION_SCOPE" "$TEST_SCOPE"
     cat <<'EOV'
-## Vacuity check (tests are touched)
-Check every assertion the diff adds or edits for VACUITY: would it still pass if the behaviour it names were deleted? For each new or changed test, name the production change that would make it fail; report any test that has none as a P1 with lens `tests`. Watch for: `.all()`/`.every()` over a possibly-empty query; a before/after measurement read from an accessor that returns a copy; a test recomputing its expected value via the path under test; `expect.anything()` in the slot holding the new argument; a success path that never executes; arguments in the wrong order so the test never ran; a mock component or helper reading a prop or parameter name that the real component does not accept or pass.
+name the production change that would make it fail; report any test that has none as a P1 with lens `tests`. Watch for: `.all()`/`.every()` over a possibly-empty query; a before/after measurement read from an accessor that returns a copy; a test recomputing its expected value via the path under test; `expect.anything()` in the slot holding the new argument; a success path that never executes; arguments in the wrong order so the test never ran; a mock component or helper reading a prop or parameter name that the real component does not accept or pass.
 
 EOV
   fi

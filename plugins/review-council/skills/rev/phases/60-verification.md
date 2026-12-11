@@ -66,7 +66,14 @@ protocol, public API, or irreversible mutation boundary.
 | Risk discovery | large or high-risk only | correctness-boundaries, security-state-api, concurrency-resources-performance, tests-observability-maintenance-regression |
 | Full red team | exactly once for large, high-risk, user-marked-important, or explicitly adversarial adaptive reviews | the four risk bundles with the four distinct composed adversarial assignments, rendered as verification with sibling-site completeness |
 | Plan | accepted nontrivial fixes | plan-completeness on one seat; `"plan_seats": "all"` deals plan-completeness, plan-soundness, plan-simplicity, plan-tests |
-| Verification | reuse the current combined panel when no fix follows; otherwise after discovery or fixes | the four risk bundles; `--phase verification` adds to every seat: Sibling-site completeness: for each fix commit since the base, name the rule it applies and search the repository for sites, arms, realms, callers and copies (tests, JSDoc, docs) the rule reaches but the commit missed. |
+| Verification | reuse the current combined panel when no fix follows, or run after discovery or fixes | the four risk bundles with the sibling-site check |
+
+With prepared evidence, `--phase verification` adds to every seat: Sibling-site
+completeness: for each fix commit that affects your assigned patch, name the rule it
+applies and search the repository for sites, arms, realms, callers and copies (tests,
+JSDoc, docs) the rule reaches but the commit missed. Without prepared evidence, the
+check starts from each fix commit since the base. `--vacuity` checks every assertion
+changed in the same assigned patch or the whole diff in legacy mode.
 
 Adaptive default panels use core seats and omit extras. Explicit numeric round plans
 may include extras in their configured rounds. The four risk bundles cover logic,

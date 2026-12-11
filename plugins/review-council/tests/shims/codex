@@ -2,6 +2,10 @@
 # Fake codex CLI for rev unit tests. Never call the network.
 # Records ENV and CWD next to argv (like the claude shim): a seat must carry REV_ACTIVE=1 (the recursion
 # guard) and must run against the repo root - neither is visible in the arguments alone.
+if [ "${1:-}" = --version ]; then
+  printf 'codex-cli %s\n' "${SHIM_CODEX_VERSION:-0.172.0}"
+  exit 0
+fi
 [ -n "${SHIM_ARGS_FILE:-}" ] && printf '%s\n' "$@" > "$SHIM_ARGS_FILE"
 [ -z "${SHIM_ARGS_DIR:-}" ] || printf '%s\n' "$@" > "$SHIM_ARGS_DIR/$$.args"
 [ -z "${SHIM_CALLS_FILE:-}" ] || printf '%s\n' call >> "$SHIM_CALLS_FILE"

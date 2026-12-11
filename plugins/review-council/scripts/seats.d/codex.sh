@@ -126,13 +126,22 @@ else
     unknown) printf 'codex adapter: context capacity unknown (%s)\n' "$CAPACITY_DETAIL" >> "$LOG";;
     *) adapter_fail "invalid context capacity verdict";;
   esac
+  STAGE_FILESYSTEM=""
   run_codex_turn() {
     local input=$1 schema=${2:-} output=${3:-} rc
+    local sandbox_args=(-c 'sandbox_mode="read-only"')
+    if [ -n "$STAGE_FILESYSTEM" ]; then
+      sandbox_args=(-c 'default_permissions="council-proof"'
+        -c "permissions.council-proof.filesystem=$STAGE_FILESYSTEM"
+        -c 'permissions.council-proof.network.enabled=false' -c 'approval_policy="never"')
+    elif [ -z "$THREAD_ID" ]; then
+      sandbox_args=(-s read-only)
+    fi
     TURN_RAW="$STAGE_DIR/current-turn.ndjson"
     : > "$TURN_RAW"
     if [ -z "$THREAD_ID" ] && [ -n "$schema" ]; then
       ( cd "$ROOT" && CODEX_HOME="$PRIVATE_HOME" codex exec --ignore-user-config \
-        -s read-only -C "$ROOT" -m "$MODEL" \
+        "${sandbox_args[@]}" -C "$ROOT" -m "$MODEL" \
         -c model_reasoning_effort="$EFFORT" -c project_doc_max_bytes=0 \
         -c model_instructions_file="$INSTRUCTIONS" ${WINDOW_ARGS[@]+"${WINDOW_ARGS[@]}"} \
         --json --output-schema "$schema" -o "$output" $GITCHECK - < "$input" ) \
@@ -140,7 +149,7 @@ else
         | python3 -u "$SUMMARY" codex "$output" >> "$LOG"
     elif [ -z "$THREAD_ID" ]; then
       ( cd "$ROOT" && CODEX_HOME="$PRIVATE_HOME" codex exec --ignore-user-config \
-        -s read-only -C "$ROOT" -m "$MODEL" \
+        "${sandbox_args[@]}" -C "$ROOT" -m "$MODEL" \
         -c model_reasoning_effort="$EFFORT" -c project_doc_max_bytes=0 \
         -c model_instructions_file="$INSTRUCTIONS" ${WINDOW_ARGS[@]+"${WINDOW_ARGS[@]}"} \
         --json $GITCHECK - < "$input" ) 2>>"$LOG" \
@@ -151,7 +160,7 @@ else
         --ignore-user-config -m "$MODEL" -c model_reasoning_effort="$EFFORT" \
         -c project_doc_max_bytes=0 -c model_instructions_file="$INSTRUCTIONS" \
         ${WINDOW_ARGS[@]+"${WINDOW_ARGS[@]}"} \
-        -c 'sandbox_mode="read-only"' --json --output-schema "$schema" \
+        "${sandbox_args[@]}" --json --output-schema "$schema" \
         -o "$output" $GITCHECK "$THREAD_ID" - < "$input" ) 2>>"$LOG" \
         | tee "$TURN_RAW" | tee -a "$RAW" \
         | python3 -u "$SUMMARY" codex "$output" >> "$LOG"
@@ -160,7 +169,7 @@ else
         --ignore-user-config -m "$MODEL" -c model_reasoning_effort="$EFFORT" \
         -c project_doc_max_bytes=0 -c model_instructions_file="$INSTRUCTIONS" \
         ${WINDOW_ARGS[@]+"${WINDOW_ARGS[@]}"} \
-        -c 'sandbox_mode="read-only"' --json $GITCHECK "$THREAD_ID" - < "$input" ) \
+        "${sandbox_args[@]}" --json $GITCHECK "$THREAD_ID" - < "$input" ) \
         2>>"$LOG" | tee "$TURN_RAW" | tee -a "$RAW" \
         | python3 -u "$SUMMARY" codex "$OUT" >> "$LOG"
     fi
@@ -171,6 +180,12 @@ else
 
   THREAD_ID=""
   if [ "$STAGE_COUNT" -gt 0 ]; then
+    STAGE_PROFILES=0
+    CODEX_VERSION=$(codex --version 2>/dev/null) || CODEX_VERSION=""
+    if [[ "$CODEX_VERSION" =~ ^codex-cli[[:space:]]+([0-9]+)\.([0-9]+)\.[0-9]+ ]] &&
+      (( 10#${BASH_REMATCH[1]} > 0 || 10#${BASH_REMATCH[2]} >= 138 )); then
+      STAGE_PROFILES=1
+    fi
     # The helper judges each prepared-evidence turn by the read audit's own replay and names the
     # next turn: the next stage, a bounded repair of a read the audit has not credited, or a refusal.
     # A slow step replays the audit, so the evidence is validated once, while the seat reads.
@@ -191,6 +206,10 @@ else
         *) adapter_fail "invalid prepared evidence step";;
       esac
       [ -z "$STEP_NOTE" ] || printf 'codex adapter: %s\n' "$STEP_NOTE" >> "$LOG"
+      if [ "$STAGE_PROFILES" -eq 1 ]; then
+        STAGE_FILESYSTEM=$(cat -- "${STEP_PROMPT%.prompt}.filesystem") || exit 1
+        [ -n "$STAGE_FILESYSTEM" ] || adapter_fail "missing prepared evidence filesystem profile"
+      fi
       run_codex_turn "$STEP_PROMPT" || exit $?
       RESUMED_THREAD_ID=$(stage_helper --thread-id-stream "$RAW") || exit 1
       if [ -z "$THREAD_ID" ]; then
@@ -199,6 +218,7 @@ else
         adapter_fail "prepared evidence resumed a different thread"
       fi
     done
+    STAGE_FILESYSTEM=""
   fi
 
     cat > "$STAGE_DIR/review-turn.schema.json" <<'EOF'

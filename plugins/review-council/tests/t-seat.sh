@@ -351,7 +351,14 @@ for index, names in enumerate(expected, 1):
     args = (root / 'calls' / f'call-{index}.args').read_text(encoding='utf-8').splitlines()
     assert '--ephemeral' not in args, (index, args)
     assert '--output-schema' not in args, (index, args)
-    assert 'read-only' in args or 'sandbox_mode="read-only"' in args, (index, args)
+    assert 'default_permissions="council-proof"' in args, (index, 'unrestricted prepared proof turn')
+    profile = next(arg for arg in args if arg.startswith('permissions.council-proof.filesystem='))
+    expected_entries = {':minimal': 'read', **dict.fromkeys(wanted, 'read')}
+    fields = '{' + ','.join(json.dumps(key) + '="read"' for key in expected_entries) + '}'
+    assert profile.split('=', 1)[1] == fields, (index, 'proof turn can read other artifacts')
+    assert 'permissions.council-proof.network.enabled=false' in args, args
+    assert 'approval_policy="never"' in args, args
+    assert 'sandbox_mode="read-only"' not in args and '-s' not in args, args
     if index == 1:
         assert args[0] == 'exec', args
         root_arg = args[args.index('-C') + 1]
@@ -359,7 +366,6 @@ for index, names in enumerate(expected, 1):
     else:
         assert args[0] == 'exec' and args[1] == 'resume', args
         assert 'fixture-thread' in args, args
-        assert 'sandbox_mode="read-only"' in args, args
 
 first_review_args = (root / 'calls' / 'call-8.args').read_text(encoding='utf-8').splitlines()
 first_review_prompt = (root / 'calls' / 'call-8.stdin').read_text(encoding='utf-8')
@@ -373,6 +379,7 @@ for args in (first_review_args, next_review_args, required_review_args, ready_re
     assert args[0:2] == ['exec', 'resume'], args
     assert 'fixture-thread' in args, args
     assert 'sandbox_mode="read-only"' in args, args
+    assert not any('council-proof' in arg for arg in args), args
 assert 'Review this prepared assignment' in first_review_prompt, first_review_prompt
 assert 'already been read in earlier explicit turns' in first_review_prompt, first_review_prompt
 assert 'at most 6 command_execution calls total' in first_review_prompt, first_review_prompt
@@ -1116,10 +1123,12 @@ test_seat_codex_prepared_stage_refusal_is_a_hard_audit_failure() {
     local R="$T/refused-stage-root" S="$T/refused-stage-session" calls
     seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
     mkdir -p "$S/calls"; : > "$S/calls.log"
-    SHIM_MODE=staged-audit SHIM_STAGE_SLIP='1:unassigned' SHIM_STAGE_DIR="$S/calls" \
+    SHIM_CODEX_VERSION=0.137.0 SHIM_MODE=staged-audit SHIM_STAGE_SLIP='1:unassigned' SHIM_STAGE_DIR="$S/calls" \
       SHIM_CALLS_FILE="$S/calls.log" \
       "$SCRIPTS/rev-seat.sh" codex-luna "$S" 1 "$S/r1-codex-luna.prompt.md" > "$S/out" 2> "$S/err"
     assert_eq "a refused prepared stage is an unusable seat" "$?" 2
+    assert_grep "an older CLI keeps the read-only sandbox" "$S/calls/call-1.args" '^read-only$'
+    assert_nogrep "an older CLI does not receive a named profile" "$S/calls/call-1.args" '^default_permissions='
     assert_grep "a rejected prepared stage leaves a durable audit" "$S/r1-codex-luna.read-audit.json" \
       '"code":"unnamed-session-artifact"'
     calls=$(wc -l < "$S/calls.log" | tr -d ' ')
