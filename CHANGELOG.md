@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.22
+
+- Keep audited Codex proof eligible when only the investigation pacing target was exceeded.
+
 ## 0.10.21
 
 - Reuse compact snapshot navigation for large verification assignments while preserving every source range and proof.
