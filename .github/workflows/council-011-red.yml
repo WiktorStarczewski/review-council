@@ -1,0 +1,28 @@
+name: Council 0.11 expected red
+on:
+  push:
+    branches: [ci/council-011-red-20261211]
+permissions:
+  contents: read
+jobs:
+  regressions:
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+          - prompt_lenses_require_concrete_review_cases
+          - seat_codex_repairs_provisional_citations_once
+          - plan_single_seat_panel_certifies
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1a255270e8eb6993c7f5868c5d6f723d6b998da9
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = 1a255270e8eb6993c7f5868c5d6f723d6b998da9
+      - name: Prove the selected functional assertion
+        env:
+          SELECTOR: ${{ matrix.test }}
+        run: bash plugins/review-council/tests/run-tests.sh "$SELECTOR"
