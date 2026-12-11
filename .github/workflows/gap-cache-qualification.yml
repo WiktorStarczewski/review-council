@@ -1,0 +1,23 @@
+name: Codex gap cache qualification
+
+on:
+  push:
+    branches: [ci/codex-gap-cache-green-20261211]
+
+permissions:
+  contents: read
+
+jobs:
+  gap-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0b330ebb7369d6d115c805f2bf250a2173ec80a7
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 0b330ebb7369d6d115c805f2bf250a2173ec80a7
+      - run: python3 -m unittest discover -s tests -p test_replay_evidence_cache.py -v
+      - run: python3 -m unittest discover -s tests -p test_codex_review_turns.py -v
