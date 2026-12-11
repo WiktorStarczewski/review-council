@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-## 0.10.15
+## 0.10.16
 
 - Use source inspection and existing CI results in bounded Codex reviews so local test setup stays out of the review turn.
+
+## 0.10.15
+
+- Retry verification with compact, exact source proofs when the repository-read budget is exceeded.
 
 ## 0.10.14
 

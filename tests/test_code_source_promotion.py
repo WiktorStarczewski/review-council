@@ -1,4 +1,5 @@
 """Full code scopes retain exact consumer and edited-assertion source proofs."""
+import argparse
 import copy
 import hashlib
 import json
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test_deleted_source_proof import SCRIPTS, SourceFixture, load_evidence
 
@@ -202,6 +204,35 @@ class CodeSourcePromotionTests(unittest.TestCase):
             packet = manifest['source_context']['seats'][seat]
             residual, _ = evidence.code_proof_obligations(assignment, manifest['components'], facts, packet)
             self.assertEqual(residual, [], seat)
+
+    def test_verification_retries_exact_proofs_after_the_repository_read_limit(self):
+        fixture = self.fixture()
+        fixture.write('src/check.py', 'def ready():\n    return False\n')
+        fixture.freeze()
+        fixture.write('src/check.py', 'def ready():\n    return True\n')
+        evidence = load_evidence()
+        compile_capacity = evidence.compile_task_capacity
+
+        def capacity(assignments, patches, context, *args, **kwargs):
+            budgets = compile_capacity(assignments, patches, context, *args, **kwargs)
+            if len(assignments) == 4 and not context.get('compact_proofs'):
+                row = budgets['seats']['sol']
+                row['mandatory_repository_reads'] = row['mandatory_repository_read_limit'] + 1
+            return budgets
+
+        options = argparse.Namespace(
+            session=str(fixture.session), label='1', phase='verification', head=None, base=None,
+            assignment=['sol=correctness-boundaries', 'second=security-state-api',
+                        'third=concurrency-resources-performance',
+                        'fourth=tests-observability-maintenance-regression'],
+            full_seat='fourth', plan=None, plan_sha256=None,
+        )
+        with patch.dict(os.environ, fixture.env):
+            with patch.object(evidence, 'compile_task_capacity', side_effect=capacity):
+                evidence.prepare(options)
+        manifest, _ = evidence.validated_manifest(fixture.session / 'r1-evidence.manifest.json')
+        self.assertTrue(manifest['source_context']['compact_proofs'])
+        self.assertEqual(manifest['paths'], ['src/check.py'])
 
     def test_compact_packet_binds_snapshot_ranges_and_keeps_historical_segments(self):
         evidence = load_evidence()
