@@ -1,0 +1,31 @@
+name: Scoped import proof guidance
+on:
+  push:
+    branches: [ci/council-import-scope-green-release-20261211]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a7226e6a2218815a7c7b00a6298cd5b5c93c6f96
+          persist-credentials: false
+      - name: Verify the exact source
+        run: test "$(git rev-parse HEAD)" = "a7226e6a2218815a7c7b00a6298cd5b5c93c6f96"
+      - name: Replay owned and neighboring generated imports
+        env:
+          EXPECT: green
+        run: |
+          set -uo pipefail
+          result=0
+          python3 -m unittest discover -s tests -p test_code_proof_ownership.py -k test_shared_generated_import_guidance_respects_proof_ownership -v > "$RUNNER_TEMP/import-scope.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/import-scope.log"
+          if [ "$EXPECT" = red ]; then
+            test "$result" -eq 1 && test "$(grep -c 'AssertionError: .when the changed export is in your assigned patch. not found' "$RUNNER_TEMP/import-scope.log")" -eq 2 && grep -F 'FAILED (failures=2)' "$RUNNER_TEMP/import-scope.log"
+          else
+            test "$result" -eq 0 && grep -F 'Ran 1 test' "$RUNNER_TEMP/import-scope.log" &&
+              python3 -m unittest discover -s tests -p test_agy.py -k test_agy_navigation_index_capped_at_8kib_and_non_agy_keeps_16kib -v
+          fi
