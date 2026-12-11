@@ -141,25 +141,10 @@ def read_audit_module():
 
 
 def turn_command_rule():
-    """The review-turn rule for commands, naming the package scripts the read-only policy runs
-    from its own pattern so that the rule cannot drift from what the read audit rejects."""
-    guard = read_audit_module().READONLY_POLICY
-    match = re.fullmatch(r'\^\(([a-z|-]+)\)\(:\|\$\)', guard.SCRIPT_READ_NAMES.pattern)
-    if match is None:
-        raise StageError('the read-only policy has no recognizable package-script names')
-    names = match.group(1).split('|')
-    return ('Run no program the read-only policy refuses, since one refused command can fail the'
-            ' whole review: no `node`, `python3` or other interpreter, no `make` and no bare'
-            ' `tsc`. A `yarn`, `npm` or `pnpm` script runs only when it is named '
-            f'{", ".join(names[:-1])} or {names[-1]}, alone or before a `:`, so `yarn ts` and'
-            ' `yarn jest` are refused. Put that script first, or immediately after `run`. Do not'
-            ' use workspace selectors or directory flags such as `pnpm --filter`, `pnpm --dir`,'
-            ' `pnpm -C`, `yarn --cwd`, or `npm --prefix`. For tests that need those flags,'
-            ' inspect the test and existing CI evidence instead. `npx` runs only `jest`,'
-            ' `vitest run`, `tsc --noEmit`, `eslint`, `mocha` or `prettier --check`; and no runner'
-            ' takes `--fix`, `--write` or `-u`. A permitted test, lint or typecheck command still counts toward the'
-            ' per-turn command limit, and its output counts toward the 32 KiB only when it'
-            ' succeeds. Keep the space in every result limiter, as in `| head -80`.')
+    return ('Use shell commands only for read-only evidence inspection. Do not execute tests, builds, linters, or type checks;'
+            ' use existing CI evidence and inspect source and tests directly. Report runtime claims without observed evidence'
+            ' as unverified. Do not use package managers or interpreters. Keep the space in every result limiter, such as'
+            ' `| head -80`.')
 
 
 def audited_success(event, audit):

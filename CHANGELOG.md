@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.15
+
+- Use source inspection and existing CI results in bounded Codex reviews so local test setup stays out of the review turn.
+
 ## 0.10.14
 
 - Keep reviewer navigation within the assigned proof packet and retain a verifiable rejection when a prepared evidence stage fails its read audit.

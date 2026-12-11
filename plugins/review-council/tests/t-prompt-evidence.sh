@@ -143,16 +143,26 @@ test_prompt_evidence_contract() {
         '^First assigned-patch action:.*Do not read the evidence index, source context, or original source until the assigned patch is complete\.$'
       assert_nogrep "$seat prompt does not request the embedded instruction artifact" "$prompt" \
         'repository instructions: /.*-instructions\.md$'
-      assert_grep "$seat review treats test execution as optional evidence" "$prompt" \
-        'Test runners on existing files.*are optional and read-only'
-      assert_grep "$seat review skips an optional test when its runner or dependency is missing" "$prompt" \
-        'optional test cannot start because its runner or dependency is missing'
-      assert_grep "$seat review skips optional tests when the package-manager cache is unavailable" "$prompt" \
-        'package-manager cache is unavailable or unwritable.*without installing or changing dependencies.*runtime validation as unverified'
-      assert_grep "$seat review skips optional tests blocked by runtime permissions" "$prompt" \
-        'runtime permissions block it, skip the test without installing or changing dependencies'
-      assert_grep "$seat review does not mark an unavailable optional test incomplete" "$prompt" \
-        'this alone is not incomplete proof'
+      case "$seat" in
+        sol|terra)
+          assert_grep "$seat review uses CI for runtime checks" "$prompt" \
+            'Use existing CI evidence for runtime checks.*without executing tests, builds, linters, or type checks'
+          assert_nogrep "$seat review omits local runner instructions" "$prompt" \
+            'Test runners on existing files'
+          ;;
+        *)
+          assert_grep "$seat review treats test execution as optional evidence" "$prompt" \
+            'Test runners on existing files.*are optional and read-only'
+          assert_grep "$seat review skips an optional test when its runner or dependency is missing" "$prompt" \
+            'optional test cannot start because its runner or dependency is missing'
+          assert_grep "$seat review skips optional tests when the package-manager cache is unavailable" "$prompt" \
+            'package-manager cache is unavailable or unwritable.*without installing or changing dependencies.*runtime validation as unverified'
+          assert_grep "$seat review skips optional tests blocked by runtime permissions" "$prompt" \
+            'runtime permissions block it, skip the test without installing or changing dependencies'
+          assert_grep "$seat review does not mark an unavailable optional test incomplete" "$prompt" \
+            'this alone is not incomplete proof'
+          ;;
+      esac
       assert_grep "$seat review keeps required evidence and call limits fail-closed" "$prompt" \
         'unread assigned evidence or an exhausted review-call budget still requires an INCOMPLETE PROOF result'
       assert_grep "$seat prompt gives one explicit post-patch evidence order" "$prompt" \
