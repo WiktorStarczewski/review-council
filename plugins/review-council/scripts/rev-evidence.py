@@ -8983,8 +8983,10 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
 
 def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False,
                     cumulative_source=None, compact_navigation_packets=False):
+    parent_value = getattr(args, 'parent_assignment', None)
     progress = prepare_pr_progress(args, session)
-    validate_pinned_pr_checkout(scope(session), progress)
+    if parent_value is None or progress is not None:
+        validate_pinned_pr_checkout(scope(session), progress)
     repo = Repository(session)
     roster = read_json(session / 'roster.json')
     validate_live_roster_adapters(roster)
@@ -9009,7 +9011,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
     parent_manifest_hash = None
     replacement_executor = None
     mirror = None
-    parent_value = getattr(args, 'parent_assignment', None)
+    inherited_progress = None
     same_model_retry = getattr(args, 'same_model_retry', False)
     if same_model_retry and not parent_value:
         raise ValueError('same-model retry requires a parent assignment')
@@ -9030,6 +9032,16 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
             raise ValueError('plan parent assignments require whole-panel recovery')
         if not is_replacement_label(root_manifest['label'], args.label):
             raise ValueError('replacement label must be in the root assignment namespace')
+        if progress is None:
+            binding = root_manifest.get('pr_progress')
+            if binding is None:
+                validate_pinned_pr_checkout(repo.scope)
+            else:
+                raw = attempt_module().private_bytes(session / binding['artifact'])
+                if digest(raw) != binding['sha256']:
+                    raise ValueError('PR progression artifact hash mismatch')
+                inherited_progress = json.loads(raw)
+    checkout_progress = progress or inherited_progress
     chunk_mode, source_context_enabled = evidence_modes(os.environ, parent_manifest)
     if parent_manifest is not None:
         compact = parent_manifest['source_context'].get('compact_proofs', False)
@@ -9037,7 +9049,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         compact_navigation_packets = parent_manifest['source_context'].get('compact_navigation_packets', False)
     source_head = args.head
     pinned_pr_number = repo.scope.get('REV_PR_NUMBER')
-    pinned_pr_head = progress['head'] if progress else repo.scope.get('REV_PR_HEAD')
+    pinned_pr_head = checkout_progress['head'] if checkout_progress else repo.scope.get('REV_PR_HEAD')
     if (pinned_pr_number and args.head is not None
             and args.head != pinned_pr_head):
         raise ValueError(
@@ -9721,9 +9733,12 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         frozen = frozen or prior.split(':', 1)[0] == args.label
     if frozen and manifest_path.exists() and attempt_module().private_bytes(manifest_path) != manifest_raw:
         raise ValueError('cannot overwrite an immutable PR progression generation')
-    if progress is not None:
-        observed = pr_progress_observation(session, progress['prior'], progress['live_head'])
-        if any(progress[key] != value for key, value in observed.items()):
+    if checkout_progress is not None:
+        observed = pr_progress_observation(
+            session, checkout_progress['prior'], checkout_progress['live_head'],
+            published_head=inherited_progress['head'] if inherited_progress is not None else None,
+            require_idle=inherited_progress is None)
+        if any(checkout_progress[key] != value for key, value in observed.items()):
             raise ValueError('PR progression changed during preparation')
     writer = publish_pr_generation if frozen or same_model_retry else publish
     prepare_stage('publish')
