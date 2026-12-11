@@ -486,6 +486,60 @@ class CodeSourcePromotionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'capacity share paths do not follow its components'):
             evidence.validate_share_assignments(manifest, full, components, None)
 
+    def test_locale_only_verification_share_has_bounded_mechanical_prompt(self):
+        fixture = self.fixture()
+        paths = ['public/_locales/en/en.json', 'public/_locales/en/messages.json']
+        for path in paths:
+            fixture.write(path, '{"alert": "Open $name$"}\n')
+        fixture.write('src/alerts.py', 'def alert():\n    return False\n')
+        fixture.freeze()
+        for path in paths:
+            fixture.write(path, '{"alert": "View $name$"}\n')
+        fixture.write('src/alerts.py', 'def alert():\n    return True\n')
+        evidence = load_evidence()
+        model = 'gpt-6.2-sol'
+        roster = {'seats': [{'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+                            for seat in ('sol', 'second', 'third', 'fourth')]}
+        (fixture.session / 'roster.json').write_text(json.dumps(roster))
+        catalog = fixture.session.parent / 'models.json'
+        catalog.write_text(json.dumps({'models': [{
+            'slug': model, 'visibility': 'list', 'context_window': 800_000,
+            'effective_context_window_percent': 100,
+        }]}))
+        fixture.env.update(REVIEW_COUNCIL_HOST='codex', REVIEW_COUNCIL_CODEX_MODELS_CACHE=str(catalog))
+        assignments = [f'{row["seat"]}={bundle}' for row, bundle in zip(roster['seats'], evidence.BUNDLES, strict=True)]
+        opts = argparse.Namespace(session=str(fixture.session), label=fixture.label, phase='verification',
+                                  assignment=assignments, head=None, full_seat='fourth')
+        with patch.dict(os.environ, fixture.env):
+            evidence._prepare_locked(opts, fixture.session, compact=True, reuse_patch_navigation=True)
+        mpath = fixture.session / 'r1-evidence.manifest.json'
+        original = mpath.read_bytes()
+        manifest = evidence.expand_manifest(json.loads(original))
+        locale_seat, = (seat for seat, row in manifest['assignments'].items() if row.get('share_paths') == paths)
+        semantic_seat, = (seat for seat, row in manifest['assignments'].items()
+                          if row.get('share_paths') == ['src/alerts.py'])
+        self.assertEqual(manifest['mechanical'], dict.fromkeys(paths, 'locale'))
+        self.assertEqual(manifest['assignments'][locale_seat]['components'], [])
+
+        panel = fixture.session / 'r1-panel.tsv'
+        panel.write_text(''.join(f'{seat}\t{manifest["assignments"][seat]["bundle"]}\tReview the assigned change\n'
+                                 for seat in (locale_seat, semantic_seat)))
+        rendered = subprocess.run([str(SCRIPTS / 'rev-prompt.sh'), str(fixture.session), '1', '--panel', str(panel),
+                                   '--phase', 'verification', '--vacuity', '--evidence', str(mpath)],
+                                  env=fixture.env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        locale_prompt, semantic_prompt = (Path(path).read_text() for path in rendered.stdout.splitlines())
+        self.assertIn('## Mechanical share checks', locale_prompt, 'locale-only share lacks bounded mechanical checks')
+        self.assertIn('placeholder parity', locale_prompt)
+        self.assertIn('generator', locale_prompt)
+        self.assertNotIn('Sibling-site completeness:', locale_prompt)
+        self.assertNotIn('## Mechanical share checks', semantic_prompt)
+        self.assertIn('Sibling-site completeness:', semantic_prompt)
+        for prompt in (locale_prompt, semantic_prompt):
+            self.assertIn('Evidence manifest SHA-256: ' + hashlib.sha256(original).hexdigest(), prompt)
+            self.assertIn('Source read required:', prompt)
+        self.assertEqual(mpath.read_bytes(), original)
+
     def test_partition_interface_cannot_lose_current_or_historical_bytes(self):
         evidence = load_evidence()
         current, historical = 'current', 'historical'

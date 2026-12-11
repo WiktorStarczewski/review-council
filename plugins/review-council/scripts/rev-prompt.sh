@@ -359,7 +359,7 @@ roster_path = sys.argv[3]
 if roster_path:
     from workhorse import lookup_launch
 for seat in sys.argv[4:]:
-    mode, packets, segments = 'windows', False, False
+    mode, packets, segments, mechanical = 'windows', False, False, 'none'
     assignment = manifest['assignments'][seat] if manifest else {}
     model = assignment.get('model')
     if not manifest and roster_path:
@@ -369,6 +369,11 @@ for seat in sys.argv[4:]:
     mandatory_limit = call_limit - reserve
     if manifest:
         mode = assignment['patch_read_mode']
+        paths = assignment.get('share_paths')
+        if assignment['scope'] == 'share' and paths and not assignment['components']:
+            kinds = {manifest['mechanical'].get(path) for path in paths}
+            if None not in kinds:
+                mechanical = 'locale' if kinds == {'locale'} else 'mechanical'
         context = manifest['source_context']['seats'][seat]
         packets = bool(context['shards'])
         segments = any(row['segments'] for row in context['required_source_ranges'])
@@ -381,10 +386,10 @@ for seat in sys.argv[4:]:
         call_limit = capacity.get('repository_expansion_call_limit', call_limit)
         reserve = capacity.get('repository_refutation_call_reserve', reserve)
         mandatory_limit = call_limit - reserve
-    print('mode', mode, int(packets), int(segments), call_limit, mandatory_limit)
+    print('mode', mode, int(packets), int(segments), call_limit, mandatory_limit, mechanical)
 PY
 ) || die "cannot compile prompt limits and evidence modes"
-PATCH_MODES=(); PACKET_MODES=(); SEGMENT_MODES=(); CALL_LIMITS=(); MANDATORY_LIMITS=()
+PATCH_MODES=(); PACKET_MODES=(); SEGMENT_MODES=(); CALL_LIMITS=(); MANDATORY_LIMITS=(); MECHANICAL_MODES=()
 while read -r kind first second third fourth fifth sixth; do
   if [ "$kind" = limits ]; then
     READ_LINES=$first; CODEX_READ_LINES=$second; CODEX_SOURCE_READ_LINES=$third
@@ -392,6 +397,7 @@ while read -r kind first second third fourth fifth sixth; do
   else
     PATCH_MODES+=("$first"); PACKET_MODES+=("$second"); SEGMENT_MODES+=("$third")
     CALL_LIMITS+=("$fourth"); MANDATORY_LIMITS+=("$fifth")
+    MECHANICAL_MODES+=("$sixth")
   fi
 done <<< "$COMPILED_MODES"
 PATCH_ARTIFACT=""; PATCH_AVAILABLE=0
@@ -692,6 +698,16 @@ an audited original source range from a bounded source read. Search results, nav
 EOC
     echo
     echo "## Review assignment"
+    if [ "$MECHANICAL_MODE" != none ]; then
+      echo '## Mechanical share checks'
+      echo 'Apply the review lens and round emphasis to the assigned mechanical paths. Expand into related context only to prove or refute a finding in those paths.'
+      if [ "$MECHANICAL_MODE" = locale ]; then
+        echo 'Check locale key and placeholder parity, generated bundle consistency, and the related generator, tests, and lookups.'
+      else
+        echo 'Check the assigned artifacts against their inputs, generating tools, and direct consumers.'
+      fi
+      echo
+    fi
   else
     echo "You are one of several independent reviewers on a multi-model review panel. Others review the same documents on different models; your value is what you can substantiate yourself. Follow the scope and lens below, combine sibling issues under one root cause, and return no more than five distinct findings."
     echo
@@ -857,10 +873,13 @@ for i in "${!SEATS[@]}"; do
   fi
   PATCH_MODE=${PATCH_MODES[$i]}; HAS_PACKETS=${PACKET_MODES[$i]}; HAS_SEGMENTS=${SEGMENT_MODES[$i]}
   CALL_LIMIT=${CALL_LIMITS[$i]}; REFUTATION_START=${MANDATORY_LIMITS[$i]}
+  MECHANICAL_MODE=${MECHANICAL_MODES[$i]}
   CLEAN_ROOM=0; FIRST_EVIDENCE='First evidence action'
   case "+$LENS+" in *+clean-room+*) CLEAN_ROOM=1; FIRST_EVIDENCE+=' after required clean-room design';; esac
   case "$ADAPTER" in agent|cursor-agent|gemini|cursor-sdk) INLINE_SCHEMA=1;; *) INLINE_SCHEMA=0;; esac
-  [ "$PHASE" != verification ] || EMPH="${EMPH:+$EMPH }$SIBLING_SITE_CHECK"
+  if [ "$PHASE" = verification ] && [ "$MECHANICAL_MODE" = none ]; then
+    EMPH="${EMPH:+$EMPH }$SIBLING_SITE_CHECK"
+  fi
   if [ -n "$FRAGMENTS" ]; then
     EVIDENCE_TMP="$FRAGMENTS/$SEAT"
     [ -s "$EVIDENCE_TMP" ] || die "empty evidence fragment for $SEAT from $EVIDENCE"
