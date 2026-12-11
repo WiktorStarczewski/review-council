@@ -1,0 +1,19 @@
+name: Council 0.11 P3 expected red
+on:
+  push:
+    branches: [ci/council-011-plan-p3-red-20261211]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 03d17882062ebc56b571623d6003121c95a50f36
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = "03d17882062ebc56b571623d6003121c95a50f36"
+      - name: Prove plan severity policy assertions
+        run: bash plugins/review-council/tests/run-tests.sh plan_single_seat_panel_certifies
