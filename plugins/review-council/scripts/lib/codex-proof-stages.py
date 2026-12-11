@@ -872,7 +872,7 @@ def audit_credited_reads(plan, raw, prompt, root, session, seat, deps, audit, ca
 
 def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
     """Judge the last prepared-evidence turn, then name the next turn: ('run', prompt, note),
-    ('done',) or ('refuse', reason)."""
+    ('done',), ('refuse', reason), or ('audit-refuse', reason)."""
     stage_dir, root, session = Path(stage_dir), Path(root).resolve(), Path(session).resolve()
     try:
         plan = json.loads((stage_dir / STAGE_PLAN).read_text(encoding='utf-8'))['stages']
@@ -896,7 +896,7 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
             credited, reason = audit_credited_reads(
                 plan, raw, prompt, root, session, seat, deps, audit, stage_dir / EVIDENCE_CACHE)
             if reason:
-                return ('refuse', f"prepared evidence stage {pending['stage'] + 1} of {total}"
+                return ('audit-refuse', f"prepared evidence stage {pending['stage'] + 1} of {total}"
                         ' cannot be repaired: ' + reason)
         state['pending'] = None
     state['credited'] = sorted(credited)

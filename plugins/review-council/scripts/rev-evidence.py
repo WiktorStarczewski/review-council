@@ -4287,7 +4287,7 @@ def plan_closure_paths(clusters, dependencies, changed):
     return sorted(closure)
 
 
-def markdown(data, json_path, total_limit=NAVIGATION_TOTAL_LIMIT):
+def markdown(data, total_limit=NAVIGATION_TOTAL_LIMIT):
     sections = []
     for section in ('symbols', 'call_sites', 'related_tests', 'unresolved_imports', 'gates', 'instructions'):
         rows = data[section]
@@ -4297,11 +4297,11 @@ def markdown(data, json_path, total_limit=NAVIGATION_TOTAL_LIMIT):
         sections.append((label, rows, digest(encoded(rows)), []))
 
     def packet():
-        lines = ['# Evidence navigation index', '', f'Complete deterministic facts: {json_path}',
-                 'Navigation only. Verify claims in source and expand when evidence is insufficient.']
+        lines = ['# Evidence navigation index', '',
+                 'Verify claims in the assigned source. Follow the prompt for additional readable evidence.']
         for label, rows, row_hash, selected in sections:
             lines.extend(['', label + ':', *selected])
-            lines.append(f'Omitted: {len(rows) - len(selected)}; complete list SHA-256: {row_hash}; complete list in JSON.')
+            lines.append(f'Omitted: {len(rows) - len(selected)}; complete list SHA-256: {row_hash}.')
         lines.extend(['', *data['limitations']])
         return ('\n'.join(lines) + '\n').encode()
 
@@ -8844,7 +8844,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             repo, snapshot, plan_clusters, prefix, base_tree)
     full = b''.join(patch for _, patch in patches)
     semantic = b''.join(patch for path, patch in patches if categories[path] == 'semantic')
-    packet = markdown(data, session / (prefix + '-evidence.json'), total_limit=nav_limit)
+    packet = markdown(data, total_limit=nav_limit)
     prepare_stage('prior-coverage')
     prior = (prior_coverage(session, repo, base_tree) if args.phase in ('verification', 'plan')
              else {'status': 'absent', 'coverage': None, 'reason': None})
@@ -8881,8 +8881,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
                     delta_data['instructions'], delta_instructions = instructions(
                         repo, snapshot, instruction_coverage_paths(delta_data, categories),
                         source['mode'] == 'worktree')
-                    delta_packet = markdown(
-                        delta_data, session / (prefix + '-evidence.json'), total_limit=nav_limit)
+                    delta_packet = markdown(delta_data, total_limit=nav_limit)
             if len(delta.split()) + len(delta_packet.split()) + len(delta_instructions.split()) >= len(semantic.split()):
                 if delta_data is not data and delta_instructions != instruction_packet:
                     raise ValueError('source context instruction expansion exceeds delta budget')
@@ -9144,7 +9143,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
                             for source_range in source_packet['required_source_ranges']
                             for segment in source_range['segments'])
             assignment['required_artifacts'] = sorted(required)
-    packet = markdown(data, session / (prefix + '-evidence.json'), total_limit=nav_limit)
+    packet = markdown(data, total_limit=nav_limit)
     artifacts = {prefix + '-full.patch': full, prefix + '-semantic.patch': semantic,
                  prefix + '-delta.patch': delta, prefix + '-evidence.json': encoded(data),
                  prefix + '-evidence.md': packet, prefix + '-instructions.md': instruction_packet,

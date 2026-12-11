@@ -1119,7 +1119,7 @@ class AgyHostTests(unittest.TestCase):
         }
         oversized['limitations'] = ['x' * 8500]
         with self.assertRaisesRegex(ValueError, 'navigation packet exceeds byte limit'):
-            ev_a.markdown(oversized, Path('facts.json'), total_limit=ev_a.AGY_NAVIGATION_TOTAL_LIMIT)
+            ev_a.markdown(oversized, total_limit=ev_a.AGY_NAVIGATION_TOTAL_LIMIT)
 
     def test_agy_pty_crcrlf_line_endings_pass_byte_exact_audit(self):
         agy_seats = [

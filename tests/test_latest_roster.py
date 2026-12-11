@@ -63,6 +63,10 @@ class LatestRosterTests(unittest.TestCase):
             ('', ('other', 'unclassified provider failure')),
             ('error: 429 RESOURCE_EXHAUSTED', ('quota', 'quota exhausted')),
             ('error: login required', ('auth', 'authentication unavailable')),
+            ('error: HTTP 401', ('auth', 'authentication unavailable')),
+            ('error: HTTP 429', ('quota', 'quota exhausted')),
+            ('request timed out after 401 ms', ('other', 'unclassified provider failure')),
+            ('request timed out after 429 ms', ('other', 'unclassified provider failure')),
         ):
             with self.subTest(terminal=terminal):
                 self.assertEqual(self.roster.classify_provider_failure(
