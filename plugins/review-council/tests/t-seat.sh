@@ -383,7 +383,7 @@ for args in (first_review_args, next_review_args, required_review_args, ready_re
 assert 'Review this prepared assignment' in first_review_prompt, first_review_prompt
 assert 'already been read in earlier explicit turns' in first_review_prompt, first_review_prompt
 assert 'at most 6 command_execution calls total' in first_review_prompt, first_review_prompt
-assert 'Use at most two source reads per investigation turn' in first_review_prompt, first_review_prompt
+assert 'Aim for at most two source reads per investigation turn' in first_review_prompt, first_review_prompt
 assert 'Next evidence question:' in next_review_prompt and 'src/two.ts' in next_review_prompt, next_review_prompt
 assert 'searches as well as reads: plan at most 5 and return continue' in next_review_prompt, next_review_prompt
 for prompt in (first_review_prompt, next_review_prompt):

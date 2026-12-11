@@ -242,6 +242,7 @@ EOF
     TURN_COUNT_RULE="Every command counts toward that limit, searches as well as reads: plan at most ${REVIEW_TURN_PLAN} and return continue once you have run them."
     TURN_COMMAND_RULE=$(stage_helper --turn-command-rule) || exit 1
     TURN_OUTPUT_RULE="The read audit credits no read or search from a turn over 32 KiB."
+    TURN_SOURCE_RULE="Aim for at most two source reads per investigation turn and at most 12 KiB per read. The per-turn command and source-read targets are pacing guidance and do not affect audit credit. Return continue before reading additional ranges."
     REVIEW_READS=0
     REVIEW_READY=0
     NEXT_STEP=""
@@ -270,7 +271,7 @@ EOF
         fi
         cat >> "$REVIEW_PROMPT" <<EOF
 
-Keep post-index repository investigation within bounded explicit turns. Each explicit turn permits at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls total, of any kind, and no more than 32 KiB of combined output. ${TURN_OUTPUT_RULE} ${TURN_COUNT_RULE} Use at most two source reads per investigation turn and target at most 12 KiB per read. Return continue before reading additional ranges. ${TURN_COMMAND_RULE} The assignment's aggregate in-scope repository-read allowance applies across the full review and all explicit turns; it does not reset at a turn boundary. ${READS_USED} If more evidence is needed after this turn, return status "continue" with one concrete next evidence question in next_step. If the evidence is sufficient to finish, return status "ready" with an empty next_step. Do not return findings in these bounded turns.
+Keep post-index repository investigation within bounded explicit turns. For pacing, use at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls total per turn. Keep combined output within 32 KiB. ${TURN_OUTPUT_RULE} ${TURN_COUNT_RULE} ${TURN_SOURCE_RULE} ${TURN_COMMAND_RULE} The assignment's aggregate in-scope repository-read allowance applies across the full review and all explicit turns; it does not reset at a turn boundary. ${READS_USED} If more evidence is needed after this turn, return status "continue" with one concrete next evidence question in next_step. If the evidence is sufficient to finish, return status "ready" with an empty next_step. Do not return findings in these bounded turns.
 EOF
       elif [ "$REVIEW_READS" -ge "$REVIEW_READ_BUDGET" ]; then
         NO_MORE_READS=1
@@ -286,7 +287,7 @@ EOF
       else
         {
           cat <<EOF
-Continue the same assigned review using the prepared evidence and prior review reasoning in this conversation. Do not reread prepared artifacts. This explicit turn permits at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls total, of any kind, and at most 32 KiB of combined output. ${TURN_OUTPUT_RULE} ${TURN_COUNT_RULE} Use at most two source reads per investigation turn and target at most 12 KiB per read. Return continue before reading additional ranges. ${TURN_COMMAND_RULE} The assignment's aggregate in-scope repository-read allowance applies across the full review and all explicit turns; it does not reset at a turn boundary. ${READS_USED} ${LAST_TURN} If more evidence is needed, return status "continue" and one concrete next evidence question in next_step. If ready to finish, return status "ready" with an empty next_step. Do not return findings yet.
+Continue the same assigned review using the prepared evidence and prior review reasoning in this conversation. Do not reread prepared artifacts. For pacing, use at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls total this turn. Keep combined output within 32 KiB. ${TURN_OUTPUT_RULE} ${TURN_COUNT_RULE} ${TURN_SOURCE_RULE} ${TURN_COMMAND_RULE} The assignment's aggregate in-scope repository-read allowance applies across the full review and all explicit turns; it does not reset at a turn boundary. ${READS_USED} ${LAST_TURN} If more evidence is needed, return status "continue" and one concrete next evidence question in next_step. If ready to finish, return status "ready" with an empty next_step. Do not return findings yet.
 
 Next evidence question:
 EOF
@@ -379,6 +380,8 @@ EOF
         printf '%s\n' "$NEXT_STEP"
       } > "$FINAL_PROMPT"
     fi
+    printf '\n%s\n' "A pacing overrun alone does not make proof incomplete. Use INCOMPLETE PROOF only when a required check is unfinished or required evidence is missing or uncredited by the read audit." \
+      >> "$FINAL_PROMPT"
     VOIDED_RANGES=$(stage_helper --voided-ranges "$RAW" "${REFUSAL_ARGS[@]}") || exit 1
     [ -z "$VOIDED_RANGES" ] || printf '\n%s\n' "The read audit credits none of these ranges, which this review read only in a turn over 32 KiB or by a command it flags: ${VOIDED_RANGES}. Cite them only where the prepared evidence covers them." \
       >> "$FINAL_PROMPT"
