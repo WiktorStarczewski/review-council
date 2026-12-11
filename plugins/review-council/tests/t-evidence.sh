@@ -1720,6 +1720,14 @@ def verification_capacity_partitions_connected_specialist():
             except ValueError as error:
                 raise AssertionError('repeated source paths should fit the existing manifest limit') from error
             assert len(packed) <= module.MANIFEST_MAX_BYTES, 'v6 exceeded the limit'
+            module.MANIFEST_MAX_BYTES = len(packed)
+            assert module.manifest_bytes(expanded) == packed, 'a fitting v6 manifest changed bytes'
+            module.MANIFEST_MAX_BYTES -= 1
+            try:
+                row_packed = module.manifest_bytes(expanded)
+            except ValueError as error:
+                raise AssertionError('packed source range rows should fit the existing manifest limit') from error
+            assert len(row_packed) <= module.MANIFEST_MAX_BYTES, 'v7 exceeded the limit'
         finally:
             module.MANIFEST_MAX_BYTES = old_limit
         wire = json.loads(packed)
@@ -1740,21 +1748,58 @@ def verification_capacity_partitions_connected_specialist():
                 assert 'source context range path' in str(error), error
             else:
                 raise AssertionError('invalid interned source path was accepted')
-        path.write_bytes(packed)
+
+        row_wire = json.loads(row_packed)
+        row_context = row_wire['source_context']
+        assert row_context['schema_version'] == 7, 'wrong packed range wire version'
+        assert module.expand_manifest(row_wire) == expanded, 'v7 changed the source proof'
+        assert row_wire['artifacts'] == json.loads(packed)['artifacts'], 'v7 changed artifact hashes'
+        packets = row_context['seats'].values()
+        assert all(isinstance(row, dict) for packet in packets for row in packet['required_source_ranges'])
+        packed_ranges = next((shard['ranges'] for packet in packets for shard in packet['shards']
+                              if shard['ranges']), [])
+        assert packed_ranges and isinstance(packed_ranges[0], list), 'v7 fixture has no packed shard rows'
+        row = packed_ranges[0]
+        for invalid in (row[:-1], [*row, None], [True, *row[1:]],
+                        [*row[:5], len(row_context['source_identities']), *row[6:]]):
+            packed_ranges[0] = invalid
+            try:
+                module.expand_manifest(row_wire)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('invalid packed range length or reference was accepted')
+        packed_ranges[0] = row
+
+        source = module.expand_manifest(json.loads(original))['source_context']
+        packet = next(packet for packet in source['seats'].values() if packet['shards'])
+        ranges = packet['shards'][0]['ranges']
+        regular = ranges[0]
+        exceptional = dict(regular, metadata={'retained': True})
+        packet['omitted_source_ranges'] = [regular, exceptional]
+        ranges.append(exceptional)
+        mixed = module.wire_source_context(source, version=7)
+        packet = next(packet for packet in mixed['seats'].values() if packet['shards'])
+        assert isinstance(packet['omitted_source_ranges'][0], list), 'normal omitted range was not packed'
+        assert isinstance(packet['omitted_source_ranges'][1], dict), 'exceptional omitted range lost its fields'
+        assert isinstance(packet['shards'][0]['ranges'][-1], dict), 'exceptional shard range lost its fields'
+        assert module.expand_source_context(mixed) == source, 'mixed v7 ranges did not round trip'
+
+        path.write_bytes(row_packed)
         call('verify', path, env=tight)
         fragments = session / 'interned-fragments'
         fragments.mkdir()
         call('render-panel', path, *scopes, '--phase', 'verification', '--output-dir', fragments, env=tight)
-        assert {fragment.name for fragment in fragments.iterdir()} == set(scopes), 'missing v6 prompt fragment'
-        manifest_hash = hashlib.sha256(packed).hexdigest()
-        assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir()), 'v6 prompt lost its raw hash'
+        assert {fragment.name for fragment in fragments.iterdir()} == set(scopes), 'missing v7 prompt fragment'
+        manifest_hash = hashlib.sha256(row_packed).hexdigest()
+        assert all(manifest_hash in fragment.read_text() for fragment in fragments.iterdir()), 'v7 prompt lost its raw hash'
 
         audit_spec = importlib.util.spec_from_file_location(
             'verification_read_audit', Path(script).parent / 'lib' / 'review-read-audit.py')
         audit = importlib.util.module_from_spec(audit_spec)
         audit_spec.loader.exec_module(audit)
         with tempfile.TemporaryDirectory(prefix='verification-audit-cache-') as temp:
-            for version, raw in ((6, packed), (5, interned)):
+            for version, raw in ((7, row_packed), (6, packed), (5, interned)):
                 path.write_bytes(raw)
                 expected_hash = hashlib.sha256(raw).hexdigest()
                 cache = Path(temp) / str(version)
