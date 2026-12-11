@@ -523,6 +523,7 @@ SOURCE_CONTEXT_WIRE_VERSION = 4
 SOURCE_CONTEXT_HASH_WIRE_VERSION = 5
 SOURCE_CONTEXT_PATH_WIRE_VERSION = 6
 SOURCE_CONTEXT_RANGE_WIRE_VERSION = 7
+SOURCE_CONTEXT_CONTENT_WIRE_VERSION = 8
 PACKED_RANGE_FIELDS = ('path', 'line_start', 'line_end', 'reasons', 'component_set',
                        'source_identity', 'content_sha256', 'priority')
 PACKED_RANGE_KEYS = frozenset(PACKED_RANGE_FIELDS)
@@ -533,8 +534,10 @@ def wire_source_context(context, *, version=SOURCE_CONTEXT_WIRE_VERSION):
     """Store per-seat sets and compact repeated proof records in later versions."""
     identities = {}
     paths = {}
+    content_hashes = {}
     indexed_paths = version >= SOURCE_CONTEXT_PATH_WIRE_VERSION
-    packed_ranges = version == SOURCE_CONTEXT_RANGE_WIRE_VERSION
+    packed_ranges = version >= SOURCE_CONTEXT_RANGE_WIRE_VERSION
+    indexed_content = version >= SOURCE_CONTEXT_CONTENT_WIRE_VERSION
 
     def swap(row, sets, pack=False):
         row = dict(row)
@@ -544,6 +547,8 @@ def wire_source_context(context, *, version=SOURCE_CONTEXT_WIRE_VERSION):
             row['source_identity'] = identities.setdefault(identity, len(identities))
         if indexed_paths:
             row['path'] = paths.setdefault(row['path'], len(paths))
+        if indexed_content:
+            row['content_sha256'] = content_hashes.setdefault(row['content_sha256'], len(content_hashes))
         if pack and packed_ranges and row.keys() == PACKED_RANGE_KEYS:
             return [row[field] for field in PACKED_RANGE_FIELDS]
         return row
@@ -564,6 +569,8 @@ def wire_source_context(context, *, version=SOURCE_CONTEXT_WIRE_VERSION):
         stored['source_identities'] = [list(identity) for identity in identities]
     if indexed_paths:
         stored['source_paths'] = list(paths)
+    if indexed_content:
+        stored['source_content_hashes'] = list(content_hashes)
     return stored
 
 
@@ -571,15 +578,18 @@ def expand_source_context(context):
     """Inverse of wire_source_context. A schema 3 context already carries its component_ids."""
     if not isinstance(context, dict) or context.get('schema_version') not in (
             SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION,
-            SOURCE_CONTEXT_PATH_WIRE_VERSION, SOURCE_CONTEXT_RANGE_WIRE_VERSION):
+            SOURCE_CONTEXT_PATH_WIRE_VERSION, SOURCE_CONTEXT_RANGE_WIRE_VERSION,
+            SOURCE_CONTEXT_CONTENT_WIRE_VERSION):
         return context
     if not isinstance(context.get('seats'), dict):
         raise ValueError('invalid source context seats')
     interned = context['schema_version'] >= SOURCE_CONTEXT_HASH_WIRE_VERSION
     indexed_paths = context['schema_version'] >= SOURCE_CONTEXT_PATH_WIRE_VERSION
-    packed_ranges = context['schema_version'] == SOURCE_CONTEXT_RANGE_WIRE_VERSION
+    packed_ranges = context['schema_version'] >= SOURCE_CONTEXT_RANGE_WIRE_VERSION
+    indexed_content = context['schema_version'] >= SOURCE_CONTEXT_CONTENT_WIRE_VERSION
     identities = context.get('source_identities')
     paths = context.get('source_paths')
+    content_hashes = context.get('source_content_hashes')
     if not interned and 'source_identities' in context:
         raise ValueError('unexpected source context identity table')
     if interned and (not isinstance(identities, list) or any(
@@ -595,6 +605,13 @@ def expand_source_context(context):
                           or any(not isinstance(path, str) or not within(path, '.') for path in paths)
                           or len(paths) != len(set(paths))):
         raise ValueError('invalid source context path table')
+    if not indexed_content and 'source_content_hashes' in context:
+        raise ValueError('unexpected source context content hash table')
+    if indexed_content and (not isinstance(content_hashes, list)
+                            or any(not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value)
+                                   for value in content_hashes)
+                            or len(content_hashes) != len(set(content_hashes))):
+        raise ValueError('invalid source context content hash table')
 
     def swap(row, sets, seat, unpack=False):
         if unpack and packed_ranges and isinstance(row, list):
@@ -618,6 +635,11 @@ def expand_source_context(context):
             if type(index) is not int or not 0 <= index < len(paths):
                 raise ValueError('invalid source context range path: ' + seat)
             row['path'] = paths[index]
+        if indexed_content:
+            index = row.get('content_sha256')
+            if type(index) is not int or not 0 <= index < len(content_hashes):
+                raise ValueError('invalid source context content hash reference: ' + seat)
+            row['content_sha256'] = content_hashes[index]
         return row
 
     seats = {}
@@ -639,7 +661,7 @@ def expand_source_context(context):
                               for shard in packet['shards']]
         seats[seat] = expanded
     expanded = {key: value for key, value in context.items()
-                if key not in ('source_identities', 'source_paths')}
+                if key not in ('source_identities', 'source_paths', 'source_content_hashes')}
     return dict(expanded, schema_version=3, seats=seats)
 
 
@@ -665,7 +687,8 @@ def manifest_bytes(manifest):
     raw = encoded(stored)
     if len(raw) > MANIFEST_MAX_BYTES and manifest.get('partitioned_shares'):
         for version in (SOURCE_CONTEXT_WIRE_VERSION, SOURCE_CONTEXT_HASH_WIRE_VERSION,
-                        SOURCE_CONTEXT_PATH_WIRE_VERSION, SOURCE_CONTEXT_RANGE_WIRE_VERSION):
+                        SOURCE_CONTEXT_PATH_WIRE_VERSION, SOURCE_CONTEXT_RANGE_WIRE_VERSION,
+                        SOURCE_CONTEXT_CONTENT_WIRE_VERSION):
             if version != SOURCE_CONTEXT_WIRE_VERSION:
                 stored['source_context'] = wire_source_context(manifest['source_context'], version=version)
             raw = (json.dumps(stored, sort_keys=True, ensure_ascii=True, separators=(',', ':')) + '\n').encode()
@@ -5674,9 +5697,9 @@ def source_payload(snapshot, base_tree, seat, index, count, values, compact=Fals
             'seat': seat, 'shard_index': index, 'shard_count': count, 'entries': values}
 
 
-def source_payload_metrics(snapshot, base_tree, seat, index, count, values, content_bytes):
+def source_payload_metrics(snapshot, base_tree, seat, index, count, values, content_bytes, compact=False):
     # Escaped source strings add bytes, but no physical JSON lines, to this template.
-    raw = encoded(source_payload(snapshot, base_tree, seat, index, count, values))
+    raw = encoded(source_payload(snapshot, base_tree, seat, index, count, values, compact=compact))
     return len(raw) + content_bytes, predicted_source_visible_bytes(raw) + content_bytes
 
 
@@ -5734,7 +5757,7 @@ def compact_source_packets(snapshot, base_tree, seat, limit, shards, required, s
 
 def plan_source_context(snapshot, base_tree, evidence, components, assigned, owner, prefix,
                         source_inputs, enabled=True, plan_clusters=None, patch_bodies=None,
-                        compact=False, reuse_patch_navigation=False):
+                        compact=False, reuse_patch_navigation=False, compact_navigation_packets=False):
     """Plan canonical ranges and packing from frozen inputs without artifact bodies.
 
     A required range whose snapshot lines all lie in the new side of the seat's own assigned
@@ -5762,6 +5785,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         result['compact_proofs'] = True
     if reuse_patch_navigation:
         result['patch_backed_navigation_reused'] = True
+    if compact_navigation_packets:
+        result['compact_navigation_packets'] = True
 
     generated_caller_cache = {}
     def unchanged_generated_caller(path):
@@ -6092,11 +6117,12 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         count_bound = (limit + sum(row['line_end'] - row['line_start'] + 1 for row in context_entries)
                        if compact else limit)
 
-        def payload_metrics(index, values, count=count_bound):
+        def payload_metrics(index, values, count=count_bound, compact_packet=False):
             extra = sum(content_costs[(row['path'], row['blob_tree'], row['line_start'],
                                        row['line_end'])] for row in values if row)
             return source_payload_metrics(snapshot, base_tree, seat, index, count,
-                                          [dict(row, content='') if row else {} for row in values], extra)
+                                          [dict(row, content='') if row else {} for row in values], extra,
+                                          compact=compact_packet)
 
         for row in context_entries:
             index = len(shards) + 1
@@ -6242,6 +6268,12 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         required_ranges.sort(key=lambda row: (row['path'], row['blob_tree'], row['line_start'],
                                               row['line_end'], row['priority']))
         navigation_count = len(shards)
+        plain_navigation_count = navigation_count
+        if compact_navigation_packets:
+            # Compact packets are snapshot-side and follow every full packet with historical text.
+            plain_navigation_count = max(
+                (index for index, shard in enumerate(shards, 1)
+                 if any(row['blob_tree'] != snapshot for row in shard)), default=0)
         if compact:
             extra, required_ranges = compact_source_packets(
                 snapshot, base_tree, seat, shard_limit, original_navigation, required_ranges, source_choice)
@@ -6251,12 +6283,12 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         for index, values in enumerate(shards, 1):
             name = f'{prefix}-{seat}-source-context-{index}.json'
             ranges = [{key: value for key, value in row.items() if key != 'content'} for row in values]
-            is_compact = index > navigation_count
-            if is_compact:
+            is_compact = index > plain_navigation_count
+            if index > navigation_count:
                 raw = encoded(source_payload(snapshot, base_tree, seat, index, count, values, compact=True))
                 payload_bytes, visible_bytes = len(raw), predicted_source_visible_bytes(raw)
             else:
-                payload_bytes, visible_bytes = payload_metrics(index, values, count)
+                payload_bytes, visible_bytes = payload_metrics(index, values, count, compact_packet=is_compact)
             shard = {'artifact': name, 'bytes': payload_bytes, 'predicted_visible_bytes': visible_bytes,
                      'entries': len(values), 'ranges': ranges}
             if is_compact:
@@ -6287,14 +6319,14 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
 
 def source_context(repo, snapshot, base_tree, evidence, components, assigned, owner, prefix,
                    enabled=True, plan_clusters=None, patch_bodies=None, compact=False,
-                   reuse_patch_navigation=False):
+                   reuse_patch_navigation=False, compact_navigation_packets=False):
     if enabled:
         evidence = source_context_evidence(repo, snapshot, evidence)
     inputs = (source_context_inputs(repo, snapshot, base_tree, evidence, components, plan_clusters)
               if enabled else ({}, {}, {}, {}))
     context = plan_source_context(snapshot, base_tree, evidence, components, assigned, owner,
                                   prefix, inputs, enabled, plan_clusters, patch_bodies, compact,
-                                  reuse_patch_navigation)
+                                  reuse_patch_navigation, compact_navigation_packets)
     blobs = inputs[2]
     lines = dict(inputs[3])
 
@@ -6699,7 +6731,8 @@ def validate_source_context_snapshot(repo, session, manifest, canonical_changes=
                 source_packet_owner(manifest, mirror),
                 'r' + manifest['label'], inputs, True, clusters,
                 assigned_patch_bodies(session, manifest), compact=context.get('compact_proofs', False),
-                reuse_patch_navigation=context.get('patch_backed_navigation_reused', False))
+                reuse_patch_navigation=context.get('patch_backed_navigation_reused', False),
+                compact_navigation_packets=context.get('compact_navigation_packets', False))
         else:
             canonical = cached['canonical']
         identity_keys = ('path', 'blob_tree', 'blob_oid', 'blob_mode', 'line_start',
@@ -7029,7 +7062,7 @@ def validate_source_context(session, manifest, evidence):
     context = manifest.get('source_context')
     if expand_source_context(evidence.get('source_context')) != context or not isinstance(context, dict):
         raise ValueError('evidence/manifest mismatch: source_context')
-    if set(context) - {'compact_proofs', 'patch_backed_navigation_reused'} != {
+    if set(context) - {'compact_proofs', 'patch_backed_navigation_reused', 'compact_navigation_packets'} != {
             'schema_version', 'enabled', 'snapshot_tree', 'base_tree',
                         'max_shard_bytes', 'packet_batch_limit', 'seats'}:
         raise ValueError('invalid source context structure')
@@ -7040,6 +7073,9 @@ def validate_source_context(session, manifest, evidence):
                 or not context['enabled'] or manifest['phase'] == 'plan'))
             or ('patch_backed_navigation_reused' in context and (reuse_patch_navigation is not True
                 or not compact_proofs or manifest['phase'] in ('numeric', 'plan')))
+            or ('compact_navigation_packets' in context and (
+                context['compact_navigation_packets'] is not True or not reuse_patch_navigation
+                or manifest['phase'] not in ('verification', 'repair')))
             or context['snapshot_tree'] != manifest['snapshot_tree']
             or context['base_tree'] != manifest['base_tree']
             or context['max_shard_bytes'] != SOURCE_CONTEXT_LIMIT
@@ -8937,12 +8973,16 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
         try:
             return attempt(compact=True, reuse_patch_navigation=True)
         except ContextCapacityError:
+            if args.phase == 'verification':
+                PREPARE_PROGRESS['refusals'] = None
+                prepare_stage('compact snapshot navigation retry')
+                return attempt(compact=True, reuse_patch_navigation=True, compact_navigation_packets=True)
             PREPARE_PROGRESS['refusals'] = previous_refusals
             raise previous_error from None
 
 
 def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False,
-                    cumulative_source=None):
+                    cumulative_source=None, compact_navigation_packets=False):
     progress = prepare_pr_progress(args, session)
     validate_pinned_pr_checkout(scope(session), progress)
     repo = Repository(session)
@@ -8994,6 +9034,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
     if parent_manifest is not None:
         compact = parent_manifest['source_context'].get('compact_proofs', False)
         reuse_patch_navigation = parent_manifest['source_context'].get('patch_backed_navigation_reused', False)
+        compact_navigation_packets = parent_manifest['source_context'].get('compact_navigation_packets', False)
     source_head = args.head
     pinned_pr_number = repo.scope.get('REV_PR_NUMBER')
     pinned_pr_head = progress['head'] if progress else repo.scope.get('REV_PR_HEAD')
@@ -9534,7 +9575,7 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         data['source_context'], source_artifacts = source_context(
             repo, snapshot, base_tree, data, components, scopes,
             source_packet_owner({'mechanical_owner': owner}, mirror), prefix, source_context_enabled,
-            plan_clusters, patch_bodies, compact, reuse_patch_navigation)
+            plan_clusters, patch_bodies, compact, reuse_patch_navigation, compact_navigation_packets)
         prepare_stage('capacity')
         context_budgets = {seat: context_budget.seat_budget_tokens(assignment['adapter'], assignment.get('model'))
                            for seat, assignment in scopes.items()}
