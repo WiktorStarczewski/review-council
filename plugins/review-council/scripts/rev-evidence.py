@@ -9114,6 +9114,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True):
             patch_chunks_effective_mode = '1'
     if capacity_failures:
         PREPARE_PROGRESS['refusals'] = capacity_refusal_rows(task_capacity)
+        if (args.phase == 'verification' and not compact and source_context_enabled
+                and PREPARE_PROGRESS['refusals'] and not any(
+                    row['unrepresentable_import_proofs'] for row in task_capacity['seats'].values())):
+            raise ContextCapacityError(capacity_failures[0])
         raise ValueError(capacity_failures[0])
     for seat, assignment in scopes.items():
         projected = task_capacity['seats'][seat].get('projected_context_tokens')

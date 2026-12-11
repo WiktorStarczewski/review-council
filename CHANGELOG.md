@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.15
+
+- Retry verification with compact, exact source proofs when the repository-read budget is exceeded.
+
 ## 0.10.14
 
 - Keep reviewer navigation within the assigned proof packet and retain a verifiable rejection when a prepared evidence stage fails its read audit.
