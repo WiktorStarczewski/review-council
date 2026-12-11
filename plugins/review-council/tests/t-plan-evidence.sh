@@ -1992,7 +1992,12 @@ PY
       local label="$1" prepared="$2" prompt
       prompt=$("$SCRIPTS/rev-prompt.sh" "$S" "$label" sol plan-completeness plan \
         --plan "$S/r$label-plan.md" --evidence "$prepared") || return
-      printf '%s\n' '{"summary":"checked","findings":[]}' > "$S/r$label-sol.json"
+      if [ "${3:-}" = P3 ]; then
+        printf '{"summary":"checked","findings":[{"severity":"P3","file":"r%s-plan.md","line_start":1,"line_end":1,"claim":"Heading could be shorter","evidence":"The heading describes the service rule.","suggested_fix":"Optional wording only.","confidence":1}]}\n' \
+          "$label" > "$S/r$label-sol.json"
+      else
+        printf '%s\n' '{"summary":"checked","findings":[]}' > "$S/r$label-sol.json"
+      fi
       printf '0\n' > "$S/r$label-sol.exit"
       python3 - "$prepared" "$S/r$label-sol.stream.ndjson" "$R" "$SCRIPTS/rev-evidence.py" <<'PY'
 import hashlib, importlib.util, json, pathlib, re, shlex, sys
@@ -2138,6 +2143,25 @@ assert 'reuse' not in m['plan']
 PY
       assert_eq "$reason restores full plan review" "$?" 0
     done
+
+    cp "$S/r1p2-plan.md" "$S/fix-plan.md"
+    seal_test_plan 1p2 "$revised" P3 || return
+    assert_exit "the shortened plan authenticates with an inline P3 finding" 0 \
+      python3 "$SCRIPTS/rev-evidence.py" verify-panel "$S" 1p2
+    assert_exit "a P3 finding on a shortened plan does not block the fix gate" 0 \
+      "$SCRIPTS/rev-state.sh" "$S" phase=fix
+    replace_literal "$S/fix-plan.md" 'before the result leaves the function' 'before returning' || return
+    hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$S/fix-plan.md")
+    full=$(REV_PATCH_CHUNKS=auto REV_SOURCE_CONTEXT=1 python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1p3 \
+      --phase plan --plan "$S/fix-plan.md" --plan-sha256 "$hash" \
+      --full-seat sol --assignment sol=plan-completeness) || return
+    python3 - "$full" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m['assignments']['sol']['plan_clusters'] == ['C-02'], m['assignments']['sol']['plan_clusters']
+assert m['plan']['reuse']['clusters'] == ['C-01']
+PY
+    assert_eq "an earlier P3 wording finding does not force full plan review" "$?" 0
   )
 }
 
