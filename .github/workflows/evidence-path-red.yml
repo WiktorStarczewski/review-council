@@ -1,0 +1,19 @@
+name: Evidence path regression
+on:
+  push:
+    branches: [ci/council-r5-warm-range-red-20261211]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4a2ab7c55894a6dfbc9eec3890b5e310e4813f94
+          persist-credentials: false
+      - name: Reproduce raw evidence byte-bound refusal
+        run: |
+          test "$(git rev-parse HEAD)" = "4a2ab7c55894a6dfbc9eec3890b5e310e4813f94"
+          REVIEW_COUNCIL_HOST=codex bash plugins/review-council/tests/run-tests.sh evidence_verification_delta_capacity
