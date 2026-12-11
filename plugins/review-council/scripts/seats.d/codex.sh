@@ -4,8 +4,8 @@
 # Called by rev-seat.sh with the adapter environment contract:
 #   SEAT MODEL EFFORT MODE ROOT PROMPT SCHEMA OUT LOG RAW BASE
 # Streams the CLI's events to $RAW, one summarised line each to $LOG, leaves findings JSON at $OUT,
-# and reserves exit 8 for a staged or review-turn audit rejection. A provider exit 8 is
-# returned as a general execution failure. Validation, retries and failure classification are the
+# and reserves exit 8 for refusals that need transcript replay. A provider exit 8 is returned
+# as a general execution failure. Validation, retries and failure classification are the
 # wrapper's job - this file is only the invocation and the quirks that come with it.
 #
 # Quirks that live here:
@@ -372,11 +372,7 @@ EOF
     IFS=$'\t' read -r FINAL_TURN_CALLS FINAL_TURN_BYTES FINAL_TURN_READS <<< "$FINAL_TURN_STATS"
     if [ "$FINAL_TURN_CALLS" -ne 0 ] || [ "$FINAL_TURN_BYTES" -ne 0 ] \
         || [ "$FINAL_TURN_READS" -ne 0 ]; then
-      TURN_REFUSAL=$(stage_helper --turn-refusal "$TURN_RAW" "${REFUSAL_ARGS[@]}") || exit 1
-      if [ -n "$TURN_REFUSAL" ]; then
-        adapter_fail "final findings turn ran a command the read audit rejects ($TURN_REFUSAL)" 8
-      fi
-      adapter_fail "final findings turn used repository tools"
+      adapter_fail "final findings turn used repository tools" 8
     fi
     rc=0
 fi

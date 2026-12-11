@@ -349,7 +349,7 @@ if [ "$ADAPTER" = codex ] && [ "$MODE" = review ] && [ -s "$OUT" ] && ! python3 
   python3 "$HERE/lib/codex-review-to-findings.py" "$BASEN.native.txt" "$OUT" --root "$ROOT" >>"$LOG" 2>&1 || true
 fi
 
-# Replay a Codex adapter audit refusal over the original stream before classifying the seat.
+# Replay the original stream when the Codex adapter rejects a staged, review or findings turn.
 AUDIT_REFUSED=0
 if [ "$ADAPTER" = codex ] && [ "$rc" -eq 8 ]; then
   AUDIT_REFUSED=1
