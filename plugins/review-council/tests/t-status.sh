@@ -152,6 +152,13 @@ SH
     'Process status is unavailable for 1 reviewer seat'
   assert_nogrep "a timed-out process lookup does not count as a reviewer failure" "$T/slow-launch-line" \
     'interrupted|has failed'
+  cat > "$slowbin/ps" <<'SH'
+#!/bin/sh
+kill -TERM "$$"
+SH
+  PATH="$slowbin:$PATH" "$SCRIPTS/rev-status.sh" "$S" > "$T/killed-lookup-line"
+  assert_grep "a terminated process lookup leaves the seat status unknown" "$T/killed-lookup-line" \
+    'sol: process status unavailable'
   "$SCRIPTS/rev-status.sh" "$S" > "$T/recovered-launch-line"
   assert_grep "a subsequent process lookup can confirm the reviewer is still running" "$T/recovered-launch-line" \
     'sol: running'
