@@ -9,6 +9,42 @@ from test_deleted_source_proof import load_evidence
 
 
 class CodeProofOwnershipTests(unittest.TestCase):
+    def test_shared_generated_import_guidance_respects_proof_ownership(self):
+        with tempfile.TemporaryDirectory(prefix='generated-import-proof-') as directory:
+            fixture = PromotionFixture(Path(directory))
+            producer = 'lib/venue.ts'
+            consumer = 'scripts/venue.mjs'
+            sibling = 'lib/format.ts'
+            fixture.write(producer, 'export function qualifyVenue() { return 1; }\n')
+            fixture.write(consumer, "import { qualifyVenue } from '../node_modules/.cache/venue.mjs';\n"
+                          "qualifyVenue();\n")
+            fixture.write(sibling, 'export function formatAmount() { return 1; }\n')
+            fixture.freeze()
+            fixture.write(producer, 'export function qualifyVenue() { return 2; }\n')
+            fixture.write(sibling, 'export function formatAmount() { return 2; }\n')
+            process = fixture.prepare()
+            self.assertEqual(process.returncode, 0, process.stderr)
+            fixture.load()
+
+            facts = json.loads((fixture.session / 'r1-evidence.json').read_text())
+            row = next(row for row in facts['unresolved_imports'] if row['path'] == consumer)
+            self.assertIn(producer, row['candidate_targets'])
+            evidence = load_evidence()
+            components = [{'id': 'venue', 'files': [producer]}, {'id': 'format', 'files': [sibling]}]
+            owner = {'adapter': 'codex', 'components': ['venue']}
+            other = {'adapter': 'codex', 'components': ['format']}
+            owned, _ = evidence.code_proof_obligations(owner, components, facts, {})
+            unowned, _ = evidence.code_proof_obligations(other, components, facts, {})
+            self.assertIn((consumer, row['line_start'], row['line_end']), owned)
+            self.assertIn((producer, 1, 1), owned)
+            self.assertFalse(any(path in {consumer, producer} for path, _, _ in unowned))
+
+            index = (fixture.session / 'r1-evidence.md').read_text()
+            self.assertIn('../node_modules/.cache/venue.mjs', index)
+            for document in (index, fixture.prompt.read_text()):
+                with self.subTest(document=document is index):
+                    self.assertIn('when the changed export is in your assigned patch', document[:40000])
+
     def test_boundary_only_changed_symbol_keeps_routed_specialist_owner(self):
         evidence = load_evidence()
         components = [
