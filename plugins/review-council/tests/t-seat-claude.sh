@@ -1,4 +1,37 @@
 # claude CLI seat launched by rev-seat.sh from inside a Claude Code session. Sourced by run-tests.sh.
+test_seat_claude_stops_after_terminal_subscription_billing_error() {
+  ( local B="$T/seat-claude-billing" R="$T/seat-claude-billing-repo"; mkrepo "$R"; mkdir -p "$B/bin" "$B/session"
+    local S="$B/session" variant expected calls
+    printf 'Assigned scope: full\n' > "$B/prompt.md"
+    cat > "$S/roster.json" <<'JSON'
+{"seats":[{"seat":"sonnet","lab":"anthropic","adapter":"claude","model":"sonnet","effort":"max","extra":false}],"excluded":[]}
+JSON
+    cat > "$B/bin/claude" <<'SH'
+#!/bin/bash
+[ "${1:-}" = --version ] && { echo '2.1.333 (Claude Code)'; exit 0; }
+cat >/dev/null
+printf 'review\n' >> "$SEAT_CLAUDE_CALLS"
+message="Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing"
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$message"
+case "$SEAT_CLAUDE_VARIANT" in
+  prose) message="temporary provider failure";;
+  unrelated) message="Unable to read the invoice: payment is past due";;
+esac
+printf '{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","result":"%s"}\n' "$message"
+SH
+    chmod +x "$B/bin/claude"
+    export PATH="$B/bin:$PATH" REV_REPO="$R" SEAT_CLAUDE_CALLS="$B/calls"
+    for variant in billing prose unrelated; do
+      : > "$B/calls"
+      if [ "$variant" = billing ]; then expected=4; calls=1; else expected=2; calls=2; fi
+      SEAT_CLAUDE_VARIANT="$variant" \
+        "$SCRIPTS/rev-seat.sh" sonnet "$S" "$variant" "$B/prompt.md" > "$B/out" 2> "$B/err"
+      assert_eq "$variant terminal result classification" "$?" "$expected"
+      assert_eq "$variant provider launch count" "$(wc -l < "$B/calls" | tr -d ' ')" "$calls"
+    done
+  )
+}
+
 test_seat_claude_cli_scrubs_parent_session() {
   ( local B="$T/seat-claude-cli" R="$T/seat-claude-cli-repo"; mkrepo "$R"; mkdir -p "$B/bin" "$B/session" "$R/src"
     local S="$B/session"

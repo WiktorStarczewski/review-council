@@ -273,6 +273,10 @@ while :; do
   fi
   [ "$attempt" -ne 1 ] || : > "$LOG"
   "$ADAPTER_SH"; rc=$?
+  if [ "$ADAPTER" = claude ] && [ "$rc" -eq 0 ] && [ ! -s "$OUT" ] &&
+      grep -q '^end .* terminal_reason=api_error$' "$LOG" && [ "$(classify_failure)" = 4 ]; then
+    finish 4
+  fi
   case "$ADAPTER" in
     codex|gemini|claude|agy)
       if [ "$rc" -eq 0 ] && ! has_tool_call; then

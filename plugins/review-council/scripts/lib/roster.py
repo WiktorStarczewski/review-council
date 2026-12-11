@@ -1452,6 +1452,10 @@ QUOTA_FAILURE = re.compile(
     + HTTP_STATUS_PREFIX + r"429\b",
     re.IGNORECASE,
 )
+CLAUDE_BILLING_FAILURE = re.compile(
+    r"^error: Claude Code can't use your Claude subscription, usually because a payment is past due\b",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def provider_stream_errors(adapter, output):
@@ -1498,6 +1502,8 @@ def classify_provider_failure(adapter, stdout='', stderr='', summary_log=None):
             return 'auth', 'authentication unavailable'
         if 'sdk_quota' in labels:
             return 'quota', 'quota exhausted'
+    if adapter == 'claude' and CLAUDE_BILLING_FAILURE.search(cli_text):
+        return 'quota', 'subscription billing unavailable'
     if AUTH_FAILURE.search(cli_text):
         return 'auth', 'authentication unavailable'
     if QUOTA_FAILURE.search(cli_text):

@@ -260,6 +260,7 @@ t-scopeenv.sh::test_scopeenv	1	normal
 t-seat-claude.sh::test_seat_claude_cli_runs_the_pinned_binary	1	normal
 t-seat-claude.sh::test_seat_claude_cli_scrubs_parent_session	1	normal
 t-seat-claude.sh::test_seat_claude_stream_summary_names_a_non_completed_terminal_reason	1	normal
+t-seat-claude.sh::test_seat_claude_stops_after_terminal_subscription_billing_error	2	normal
 t-seat.sh::test_seat_codex	1	normal
 t-seat.sh::test_seat_codex_luna_allows_five_commands_per_review_turn	2	normal
 t-seat.sh::test_seat_codex_failure_reason_reaches_the_seat_log	1	normal
