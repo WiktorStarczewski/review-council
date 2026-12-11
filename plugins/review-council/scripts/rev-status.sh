@@ -10,6 +10,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 python3 - "$S" "$HERE" <<'PY'
 import hashlib, importlib.util, json, os, re, runpy, subprocess, sys, time
 from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[2]) / 'lib'))
+from roster import HTTP_STATUS_PREFIX
+
 S = sys.argv[1]
 st = {}
 p = os.path.join(S, 'state.json')
@@ -86,7 +89,7 @@ def readable_action(action):
         return plain(f'inspect {path}', 64)
     return plain(action, 64)
 
-HTTP_429 = re.compile(r'\b(?:http|status(?: code)?)[\s:=]+429\b|\b429 Too Many Requests\b', re.IGNORECASE)
+HTTP_429 = re.compile(HTTP_STATUS_PREFIX + r'429\b|\b429 Too Many Requests\b', re.IGNORECASE)
 
 def log_activity(log):
     action = ''
@@ -176,7 +179,7 @@ for seat in seats:
     action, rate_limited = log_activity(lg)
     if rate_limited:
         backed_off.add(name)
-    act = 'provider HTTP 429' if rate_limited else seat_action(seat, action)
+    act = 'HTTP 429' if rate_limited else seat_action(seat, action)
     seats_out.append((f"{name}: running {minutes(launch_started, now)}m", act))
 
 o = st.get('open') or {}
