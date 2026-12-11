@@ -20,4 +20,8 @@ jobs:
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = 0b330ebb7369d6d115c805f2bf250a2173ec80a7
       - run: python3 -m unittest discover -s tests -p test_replay_evidence_cache.py -v
+      - name: Install the pinned-search fixture prerequisite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
       - run: python3 -m unittest discover -s tests -p test_codex_review_turns.py -v
