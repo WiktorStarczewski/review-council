@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.17
+
+- Restrict prepared Codex proof turns to the evidence files scheduled for that turn. The read audit and the configured review budgets remain in force.
+- Limit vacuity and sibling-site checks to each reviewer's assigned evidence while preserving full-panel coverage.
+
 ## 0.10.16
 
 - Use source inspection and existing CI results in bounded Codex reviews so local test setup stays out of the review turn.
