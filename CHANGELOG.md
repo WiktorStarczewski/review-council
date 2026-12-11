@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.10.19
+
+- State which generated files mechanical review assignments cover so reviewers can finish the required checks within the existing read limits.
+
 ## 0.10.18
 
 - Reuse exact frozen patch evidence when compiling large Codex review assignments.
