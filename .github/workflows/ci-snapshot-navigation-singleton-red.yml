@@ -1,0 +1,21 @@
+name: Snapshot navigation singleton expected regression
+on:
+  push:
+    branches: [ci/snapshot-navigation-singleton-red-20261211]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 51be46f0a4dc6519b0f5962c955989fa05ba20ef
+          persist-credentials: false
+      - name: Reproduce the singleton capacity refusal
+        run: |
+          test "$(git rev-parse HEAD)" = "51be46f0a4dc6519b0f5962c955989fa05ba20ef"
+          python3 -m unittest discover -s tests -p test_code_source_promotion.py -k test_verification_admits_single_file_with_duplicate_navigation_metadata -v
