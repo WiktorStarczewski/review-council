@@ -1,0 +1,21 @@
+name: Source digest interning expected regression
+on:
+  push:
+    branches: [ci/source-digest-interning-red-20261211]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3d2ff51e4833444e38161cf91fb73421de69b4de
+          persist-credentials: false
+      - name: Reproduce the unchanged manifest size limit
+        run: |
+          test "$(git rev-parse HEAD)" = "3d2ff51e4833444e38161cf91fb73421de69b4de"
+          bash plugins/review-council/tests/run-tests.sh evidence_verification_delta_capacity
