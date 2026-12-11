@@ -1,4 +1,5 @@
 """Full code scopes retain exact consumer and edited-assertion source proofs."""
+import argparse
 from collections import Counter
 import copy
 import hashlib
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test_deleted_source_proof import SCRIPTS, SourceFixture, load_evidence
 
@@ -208,6 +210,87 @@ class CodeSourcePromotionTests(unittest.TestCase):
             self.assertLessEqual(capacity['projected_context_tokens'], capacity['context_budget_tokens'], seat)
         self.assertEqual(coverage['integration'], Counter(paths))
         self.assertEqual(sorted(coverage['specialist']), paths)
+
+    def test_verification_admits_hex_heavy_source_packets(self):
+        fixture = self.fixture()
+        fixture.phase = 'verification'
+        model = 'gpt-6.2-sol'
+        logical = ('sol', 'second', 'third', 'fourth')
+        paths = [f'src/node_{index:02d}.py' for index in range(8)]
+        for index, path in enumerate(paths):
+            imports = f'from src.node_{index - 1:02d} import read_{index - 1:02d}\n\n' if index else ''
+            hex_lines = ''.join(f'    value_{line:03d} = "{line:032x}{"abcdef" * 8}"\n'
+                                for line in range(120))
+            tail = f'read_{index - 1:02d}()' if index else 'value_000'
+            fixture.write(path, f'{imports}def read_{index:02d}():\n{hex_lines}    return {tail}\n')
+        fixture.freeze()
+        for index, path in enumerate(paths):
+            original = (fixture.root / path).read_text()
+            expansion = ''.join(f'    extra_{line:03d} = "{index:02d}-{line:03d}-{"x" * 80}"\n'
+                                for line in range(165))
+            fixture.write(path, f'{original.rstrip()} + "new"\n\n'
+                          f'def feature_{index:02d}():\n{expansion}    return extra_000\n')
+        roster = {'seats': [{'seat': seat, 'adapter': 'codex', 'model': model, 'effort': 'xhigh'}
+                            for seat in logical]}
+        (fixture.session / 'roster.json').write_text(json.dumps(roster))
+        catalog = fixture.session.parent / 'models.json'
+        fixture.env.update(REVIEW_COUNCIL_HOST='codex', REVIEW_COUNCIL_CODEX_MODELS_CACHE=str(catalog))
+
+        def set_budget(limit):
+            catalog.write_text(json.dumps({'models': [{
+                'slug': model, 'visibility': 'list', 'context_window': -(-limit * 100 // 55),
+                'effective_context_window_percent': 100,
+            }]}))
+
+        def command(*args):
+            return subprocess.run([str(arg) for arg in args], env=fixture.env, check=True,
+                                  capture_output=True, text=True, timeout=30).stdout.strip()
+
+        evidence = load_evidence()
+        helper = SCRIPTS / 'lib' / 'codex-proof-stages.py'
+
+        def admission(label, manifest):
+            panel = fixture.session / f'r{label}-panel.tsv'
+            seats = evidence.launch_seats(manifest, roster)
+            panel.write_text(''.join(f'{seat}\t{manifest["assignments"][seat]["bundle"]}\tVerify source proof\n'
+                                     for seat, _ in seats))
+            mpath = fixture.session / f'r{label}-evidence.manifest.json'
+            prompts = command(SCRIPTS / 'rev-prompt.sh', fixture.session, label, '--panel', panel,
+                              '--phase', fixture.phase, '--evidence', mpath).splitlines()
+            rows = {}
+            for prompt, (seat, _) in zip(prompts, seats, strict=True):
+                stages = fixture.session.parent / f'{label}-{seat}-stages'
+                command(sys.executable, helper, '--prompt', prompt, '--seat', seat, '--model', model,
+                        '--stage-dir', stages)
+                rows[seat] = command(sys.executable, helper, '--capacity', stages, '--prompt', prompt,
+                                     '--model', model).split('\t')
+            return rows
+
+        set_budget(10_000_000)
+        options = argparse.Namespace(session=str(fixture.session), label='pilot', phase=fixture.phase,
+                                     assignment=None, head=None, full_seat=fixture.seat)
+        with patch.dict(os.environ, fixture.env):
+            evidence._prepare_locked(options, fixture.session, compact=True, reuse_patch_navigation=True)
+        pilot_path = fixture.session / 'rpilot-evidence.manifest.json'
+        pilot = evidence.expand_manifest(json.loads(pilot_path.read_bytes()))
+        previous = admission('pilot', pilot)
+        planned = max(row['projected_context_tokens'] for row in pilot['task_capacity']['seats'].values())
+        strongest, tokens = max(((seat, int(row[1])) for seat, row in previous.items()),
+                                key=lambda entry: entry[1])
+        self.assertGreater(tokens, planned, f'fixture needs an exact packet overshoot: {strongest}')
+        self.assertGreater(len(evidence.seat_assigned_files(
+            pilot['assignments'][strongest], pilot['components'])), 1)
+
+        set_budget(planned)
+        process = fixture.prepare()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
+        self.assertTrue(manifest['source_context']['patch_backed_navigation_reused'])
+        self.assertEqual(manifest['paths'], paths)
+        self.assertEqual({owner for _, owner in evidence.launch_seats(manifest, roster)}, set(logical))
+        for seat, verdict in admission(fixture.label, manifest).items():
+            self.assertIn(verdict[0], ('fits', 'raise'),
+                          f'prepared assignment exceeds exact Codex launch capacity: {seat}: {verdict}')
 
     def test_scattered_code_proofs_fit_without_dropping_required_ranges(self):
         fixture = self.fixture()
