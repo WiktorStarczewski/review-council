@@ -6,6 +6,7 @@
 
 - Repair a failed assignment against its frozen PR revision while other reviewers finish.
 - Show provider HTTP 429 backoff in live review status and clear it when reviewer work resumes.
+- Keep audited Codex proof eligible when only the investigation pacing target was exceeded.
 
 ## 0.10.21
 
