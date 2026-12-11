@@ -1,0 +1,22 @@
+name: Codex gap cache qualification
+
+on:
+  push:
+    branches: [ci/codex-gap-cache-red-20261211]
+
+permissions:
+  contents: read
+
+jobs:
+  gap-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_COUNCIL_HOST: codex
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1bd7559f88b8fa4a7f9080f12359c1dbc7f52158
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 1bd7559f88b8fa4a7f9080f12359c1dbc7f52158
+      - run: python3 -m unittest discover -s tests -p test_replay_evidence_cache.py -k test_codex_review_gaps_reuses_the_warmed_attempt_cache -v
