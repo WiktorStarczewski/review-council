@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.22
+
+- Repair a failed assignment against its frozen PR revision while other reviewers finish.
+- Show provider HTTP 429 backoff in live review status and clear it when reviewer work resumes.
+
 ## 0.10.21
 
 - Reuse compact snapshot navigation for large verification assignments while preserving every source range and proof.
