@@ -1,8 +1,6 @@
 """Full code scopes retain exact consumer and edited-assertion source proofs."""
 import argparse
-import contextlib
 import copy
-import io
 import hashlib
 import json
 import os
@@ -229,10 +227,9 @@ class CodeSourcePromotionTests(unittest.TestCase):
                         'fourth=tests-observability-maintenance-regression'],
             full_seat='fourth', plan=None, plan_sha256=None,
         )
-        with (contextlib.chdir(fixture.root), contextlib.redirect_stdout(io.StringIO()),
-              patch.dict(os.environ, fixture.env),
-              patch.object(evidence, 'compile_task_capacity', side_effect=capacity)):
-            evidence.prepare(options)
+        with patch.dict(os.environ, fixture.env):
+            with patch.object(evidence, 'compile_task_capacity', side_effect=capacity):
+                evidence.prepare(options)
         manifest, _ = evidence.validated_manifest(fixture.session / 'r1-evidence.manifest.json')
         self.assertTrue(manifest['source_context']['compact_proofs'])
         self.assertEqual(manifest['paths'], ['src/check.py'])
