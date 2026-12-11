@@ -397,6 +397,24 @@ EOF
         || [ "$FINAL_TURN_READS" -ne 0 ]; then
       adapter_fail "final findings turn used repository tools" 8
     fi
+    if [ "$STAGE_COUNT" -gt 0 ] && [ "$REVIEW_READY" = 1 ] \
+        && [ "$REVIEW_READS" -lt "$REVIEW_READ_BUDGET" ]; then
+      FINDING_COUNT=$(python3 "$HERE/../lib/validate-findings.py" "$OUT" 2>/dev/null) || FINDING_COUNT=0
+      REPAIR_PROMPT="$STAGE_DIR/citation-repair.prompt"
+      if [ "$FINDING_COUNT" -gt 0 ] && stage_helper --citation-repair "$OUT" \
+          --raw "$RAW" --seat "$SEAT" --budget "$((REVIEW_READ_BUDGET - REVIEW_READS))" \
+          --evidence-cache "$STAGE_DIR/evidence-cache.json" "${REFUSAL_ARGS[@]}" > "$REPAIR_PROMPT" \
+          && [ -s "$REPAIR_PROMPT" ]; then
+        REPAIRED_OUT="$STAGE_DIR/repaired-findings.json"
+        run_codex_turn "$REPAIR_PROMPT" "$SCHEMA" "$REPAIRED_OUT" || exit $?
+        RESUMED_THREAD_ID=$(stage_helper --thread-id-stream "$RAW") || exit 1
+        [ "$RESUMED_THREAD_ID" = "$THREAD_ID" ] || adapter_fail "citation repair resumed a different thread" 8
+        stage_helper --citation-repair-turn "$REPAIR_PROMPT" --turn "$TURN_RAW" \
+          --root "$AUDIT_ROOT" --session "$SESSION_DIR" \
+          || adapter_fail "citation repair did not run the exact bounded reads" 8
+        mv -f "$REPAIRED_OUT" "$OUT" || exit 1
+      fi
+    fi
     rc=0
 fi
 exit "$rc"

@@ -1048,19 +1048,23 @@ test_seat_codex_repairs_provisional_citations_once() {
     seat_codex_prepared_session "$R" "$S" || { fail "prepared Codex session fixture"; return; }
     target=$(sed -n 's/^Required post-index original-source target: \([^:]*\):\([0-9]*\)-\([0-9]*\) .*/sed -n \2,\3p \1/p' \
       "$S/r1-codex-luna.prompt.md")
-    mkdir -p "$S/calls"; : > "$S/calls.log"
     printf '%s\n' '{"summary":"checked","findings":[{"severity":"P2","file":"a.txt","line_start":1,"line_end":1,"claim":"Recorded fixture value is ambiguous.","evidence":"The file contains a single letter.","suggested_fix":"Use the same accepted value with a clearer description.","confidence":0.8}]}' \
       > "$S/provisional.json"
-    SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" \
-      SHIM_PROVISIONAL_FINDINGS="$S/provisional.json" SHIM_STAGE_DIR="$S/calls" \
-      SHIM_CALLS_FILE="$S/calls.log" SEAT=codex-luna MODEL=gpt-6-luna EFFORT=xhigh MODE=prompt \
-      ROOT="$R" PROMPT="$S/r1-codex-luna.prompt.md" SCHEMA="$SK/schema/findings.schema.json" \
-      OUT="$S/r1-codex-luna.json" LOG="$S/r1-codex-luna.log" RAW="$S/r1-codex-luna.stream.ndjson" \
-      BASE=abc bash "$SCRIPTS/seats.d/codex.sh" > "$S/out" 2> "$S/err"
+    run_citation_fixture() {
+      local calls="$S/calls-$1"
+      mkdir -p "$calls"; : > "$calls.log"; : > "$S/r1-codex-luna.stream.ndjson"
+      SHIM_MODE=staged-audit SHIM_POST_INDEX_COMMAND="$target" \
+        SHIM_PROVISIONAL_FINDINGS="$S/provisional.json" SHIM_STAGE_DIR="$calls" \
+        SHIM_CALLS_FILE="$calls.log" SEAT=codex-luna MODEL=gpt-6-luna EFFORT=xhigh MODE=prompt \
+        ROOT="$R" PROMPT="$S/r1-codex-luna.prompt.md" SCHEMA="$SK/schema/findings.schema.json" \
+        OUT="$S/r1-codex-luna.json" LOG="$S/r1-codex-luna.log" RAW="$S/r1-codex-luna.stream.ndjson" \
+        BASE=abc bash "$SCRIPTS/seats.d/codex.sh" > "$S/out" 2> "$S/err"
+    }
+    run_citation_fixture clean
     assert_eq "a repairable citation gap completes the seat" "$?" 0
     assert_eq "exactly one extra schema turn repairs the citation" \
-      "$(grep -l 'findings.schema.json' "$S"/calls/call-*.args | wc -l | tr -d ' ')" 2
-    local repair="$S/calls/call-$(wc -l < "$S/calls.log" | tr -d ' ')"
+      "$(grep -l 'findings.schema.json' "$S"/calls-clean/call-*.args | wc -l | tr -d ' ')" 2
+    local repair="$S/calls-clean/call-$(wc -l < "$S/calls-clean.log" | tr -d ' ')"
     assert_grep "the repair uses the same Codex thread" "$repair.args" '^fixture-thread$'
     assert_grep "the repair asks only for the missing citation" "$repair.stdin" '^Read exactly: sed -n 1,1p a\.txt$'
     python3 "$SCRIPTS/lib/review-read-audit.py" audit --adapter codex \
@@ -1068,6 +1072,21 @@ test_seat_codex_repairs_provisional_citations_once() {
       --session "$S" --seat codex-luna --out "$S/r1-codex-luna.read-audit.json" >/dev/null 2>&1
     assert_eq "the normal post-run audit credits the repaired citation" "$?" 0
     assert_grep "the repaired result keeps the source-bound finding" "$S/r1-codex-luna.json" '"file":"a\.txt"'
+    SHIM_REVIEW_EXTRA_COMMAND='sed -n 1,1p src/use00.py' SHIM_REVIEW_EXTRA_EXIT=0 \
+      SHIM_REVIEW_EXTRA_BYTES=64 run_citation_fixture contaminated
+    assert_eq "a contaminated transcript gets no citation repair turn" \
+      "$(grep -l 'findings.schema.json' "$S"/calls-contaminated/call-*.args | wc -l | tr -d ' ')" 1
+    python3 "$SCRIPTS/lib/review-read-audit.py" audit --adapter codex \
+      --raw "$S/r1-codex-luna.stream.ndjson" --prompt "$S/r1-codex-luna.prompt.md" --root "$R" \
+      --session "$S" --seat codex-luna --out "$S/r1-codex-luna.read-audit.json" >/dev/null 2>&1
+    assert_grep "the contaminated transcript has mismatched source bytes" "$S/r1-codex-luna.read-audit.json" \
+      '"code":"source-output-mismatch"'
+    SHIM_CITATION_EXTRA_READ=1 run_citation_fixture extra
+    assert_eq "even a normally allowed extra read is refused during repair" "$?" 8
+    assert_grep "the refusal identifies a repair outside the exact read set" "$S/err" \
+      'citation repair did not run the exact bounded reads'
+    assert_eq "there is no second citation repair turn" \
+      "$(grep -l 'findings.schema.json' "$S"/calls-extra/call-*.args | wc -l | tr -d ' ')" 2
     seat_env_reset "$_path"
   )
 }

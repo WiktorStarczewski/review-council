@@ -222,13 +222,16 @@ PY
       staged-audit:findings.schema.json)
         if [ -n "${SHIM_PROVISIONAL_FINDINGS:-}" ]; then
           if [[ "$STDIN" == Citation\ repair:* ]]; then
-            python3 - "$STDIN" <<'PY_CITATION'
+            python3 - "$STDIN" "${SHIM_CITATION_EXTRA_READ:-0}" <<'PY_CITATION'
 import json
 import re
 import subprocess
 import sys
 
-for index, command in enumerate(re.findall(r'^Read exactly: (sed -n 1,1p a\.txt)$', sys.argv[1], re.M)):
+commands = re.findall(r'^Read exactly: (sed -n 1,1p a\.txt)$', sys.argv[1], re.M)
+if sys.argv[2] == '1':
+    commands.append('sed -n 1,1p src/use00.py')
+for index, command in enumerate(commands):
     output = subprocess.check_output(['bash', '-c', command], text=True)
     item = {'id': f'citation-{index}', 'type': 'command_execution', 'command': command}
     print(json.dumps({'type': 'item.started', 'item': item}))

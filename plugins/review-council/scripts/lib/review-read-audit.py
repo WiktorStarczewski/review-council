@@ -3794,6 +3794,38 @@ def required_source_item(target, boundary=None):
     return None
 
 
+def citation_repair_commands(citations, repository, entries):
+    """Return the exact reads for one correction turn if each current range matches frozen source."""
+    commands = []
+    total_bytes = 0
+    for path, start, end in dict.fromkeys(citations):
+        entry = entries.get(path)
+        if (not entry or entry[0] not in ('100644', '100755') or not repository.scoped(path)
+                or type(start) is not int or type(end) is not int
+                or not 1 <= start <= end < start + CODEX_SOURCE_READ_LINES
+                or path.startswith('-') or not path.isprintable()):
+            return []
+        source = repository.root / path
+        try:
+            if source.resolve(strict=True) != source or not source.is_file() \
+                    or source.stat().st_size > 2_000_000:
+                return []
+            frozen = split_lf_lines(repository.blob(entry))
+            if end > len(frozen):
+                return []
+            exact = byte_range_lines(frozen, start, end)
+            exact.decode('utf-8')
+            if b'\0' in exact or line_range_bytes(source, start, end) != exact:
+                return []
+        except (OSError, RuntimeError, ValueError):
+            return []
+        total_bytes += len(exact)
+        if total_bytes > OUTPUT_BYTES:
+            return []
+        commands.append(shlex.join(['sed', '-n', f'{start},{end}p', path]))
+    return commands
+
+
 def assess(args, blocked, progress=None):
     """Audit one transcript; `progress` receives the missing reads in protocol order."""
     blocked = set(blocked)
@@ -4766,6 +4798,7 @@ def assess(args, blocked, progress=None):
     result = None
     result_hash = None
     finding_citations = 0
+    citation_gaps = []
     try:
         result_path, result = result_for_audit(args)
         if result_path is not None:
@@ -4786,6 +4819,8 @@ def assess(args, blocked, progress=None):
                     finding_citations += 1
                 else:
                     failures.append(violation('unsubstantiated-finding-range', args.adapter))
+                    citation_gaps.append((finding.get('file'), finding.get('line_start'),
+                                          finding.get('line_end')))
                     # A bounded Read of the cited lines credits them: the stop gate asks for it.
                     cited = {'path': finding.get('file'), 'line_start': finding.get('line_start'),
                              'line_end': finding.get('line_end')}
@@ -4829,6 +4864,12 @@ def assess(args, blocked, progress=None):
             'index_gaps': index_gaps,
             'fatal': [item.get('code') for item in fatal] if unique else [],
         })
+        if (getattr(args, 'citation_repair', False) and args.adapter == 'codex'
+                and recoverable and manifest is not None and evidence_repository is not None
+                and {item['code'] for item in unique} == {'unsubstantiated-finding-range'}
+                and len(citation_gaps) <= expansion_limit - len(expansion_calls)):
+            progress['citation_repair'] = citation_repair_commands(
+                citation_gaps, evidence_repository, frozen_entries.get(snapshot_tree, {}))
     result = {
         'schema_version': 2,
         'status': 'invalid' if unique else 'valid',
