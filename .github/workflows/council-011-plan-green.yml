@@ -1,0 +1,19 @@
+name: Council 0.11 plan qualification
+on:
+  push:
+    branches: [ci/council-011-plan-green-20261211]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7ddd816ecce4ca38f6fb16cc4670218d3e01ebef
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = "7ddd816ecce4ca38f6fb16cc4670218d3e01ebef"
+      - name: Verify plan reuse, fallbacks and P3 policy
+        run: bash plugins/review-council/tests/run-tests.sh plan_single_seat_panel_certifies
