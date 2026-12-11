@@ -1,0 +1,19 @@
+name: Council 0.11 dependency boundary expected red
+on:
+  push:
+    branches: [ci/council-011-plan-boundary-red-20261211]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: be3800de0a321ae189fcc5ef035373bbdb69ef79
+          persist-credentials: false
+      - name: Verify source
+        run: test "$(git rev-parse HEAD)" = "be3800de0a321ae189fcc5ef035373bbdb69ef79"
+      - name: Prove plan dependency review assertions
+        run: bash plugins/review-council/tests/run-tests.sh plan_single_seat_panel_certifies
