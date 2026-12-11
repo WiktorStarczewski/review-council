@@ -243,11 +243,14 @@ class CodeSourcePromotionTests(unittest.TestCase):
             }]}))
 
         def command(*args):
-            return subprocess.run([str(arg) for arg in args], env=fixture.env, check=True,
-                                  capture_output=True, text=True, timeout=30).stdout.strip()
+            process = subprocess.run([str(arg) for arg in args], env=fixture.env,
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            return process.stdout.strip()
 
         evidence = load_evidence()
         helper = SCRIPTS / 'lib' / 'codex-proof-stages.py'
+        assignments = [f'{seat}={bundle}' for seat, bundle in zip(logical, evidence.BUNDLES, strict=True)]
 
         def admission(label, manifest):
             panel = fixture.session / f'r{label}-panel.tsv'
@@ -268,7 +271,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
 
         set_budget(10_000_000)
         options = argparse.Namespace(session=str(fixture.session), label='pilot', phase=fixture.phase,
-                                     assignment=None, head=None, full_seat=fixture.seat)
+                                     assignment=assignments, head=None, full_seat=logical[-1])
         with patch.dict(os.environ, fixture.env):
             evidence._prepare_locked(options, fixture.session, compact=True, reuse_patch_navigation=True)
         pilot_path = fixture.session / 'rpilot-evidence.manifest.json'
@@ -282,9 +285,10 @@ class CodeSourcePromotionTests(unittest.TestCase):
             pilot['assignments'][strongest], pilot['components'])), 1)
 
         set_budget(planned)
-        process = fixture.prepare()
-        self.assertEqual(process.returncode, 0, process.stderr)
-        manifest, _ = evidence.validated_manifest(Path(process.stdout.strip()))
+        args = [arg for value in assignments for arg in ('--assignment', value)]
+        selected = command(sys.executable, SCRIPTS / 'rev-evidence.py', 'prepare', fixture.session,
+                           fixture.label, '--phase', fixture.phase, '--full-seat', logical[-1], *args)
+        manifest, _ = evidence.validated_manifest(Path(selected))
         self.assertTrue(manifest['source_context']['patch_backed_navigation_reused'])
         self.assertEqual(manifest['paths'], paths)
         self.assertEqual({owner for _, owner in evidence.launch_seats(manifest, roster)}, set(logical))
