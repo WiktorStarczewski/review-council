@@ -774,13 +774,13 @@ def plan_cluster_gaps(assessment, prompt, root, session, audit):
     return gaps
 
 
-def review_gaps(raw, prompt, root, session, seat, deps=None):
+def review_gaps(raw, prompt, root, session, seat, deps=None, cache=None):
     """The next evidence question naming each read the post-run audit, replayed over the review
     so far, still misses and a later read can supply, or '' when the review may finalize: nothing
     such is missing, or the audit rejects the stream whatever is read next and so judges it."""
     audit = read_audit_module()
     root, session = Path(root).resolve(), Path(session).resolve()
-    assessment, unique, progress = replayed_audit(raw, prompt, root, session, seat, deps, audit)
+    assessment, unique, progress = replayed_audit(raw, prompt, root, session, seat, deps, audit, cache)
     readable = (audit.READABLE_GAP_CODES | STAGING_GAP_CODES) - {'unsubstantiated-finding-range'}
     codes = {row.get('code') for row in unique}
     # rev-seat keeps a review without an evidence manifest whatever its audit finds.
@@ -1089,8 +1089,9 @@ def main():
         try:
             if not all((args.prompt, args.seat, args.root, args.session)):
                 raise StageError('a review gap check needs the prompt, the seat and review roots')
+            cache = Path(args.stage_dir) / EVIDENCE_CACHE if args.stage_dir else None
             print(review_gaps(args.review_gaps, args.prompt, args.root, args.session, args.seat,
-                              args.deps))
+                              args.deps, cache))
         except (OSError, UnicodeError, StageError, KeyError, TypeError, ValueError) as error:
             print('codex proof staging: ' + str(error), file=sys.stderr)
             return 1

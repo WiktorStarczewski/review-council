@@ -137,6 +137,31 @@ print(json.load(open(sys.argv[1]))['seats'][0]['status'])
 PY
   )
   assert_eq "the session briefing also identifies a dead launch" "$context_status" interrupted
+
+  rc_write_live_launch_marker "$S/r1-codex-sol.started"
+  local slowbin="$T/slow-process-lookup"; mkdir -p "$slowbin"
+  cat > "$slowbin/ps" <<'SH'
+#!/bin/sh
+exec sleep 5
+SH
+  chmod +x "$slowbin/ps"
+  PATH="$slowbin:$PATH" "$SCRIPTS/rev-status.sh" "$S" > "$T/slow-launch-line"
+  assert_grep "a process lookup timeout leaves the seat status unknown" "$T/slow-launch-line" \
+    'sol: process status unavailable'
+  assert_grep "the status explains an unavailable process lookup" "$T/slow-launch-line" \
+    'Process status is unavailable for 1 reviewer seat'
+  assert_nogrep "a timed-out process lookup does not count as a reviewer failure" "$T/slow-launch-line" \
+    'interrupted|has failed'
+  cat > "$slowbin/ps" <<'SH'
+#!/bin/sh
+kill -TERM "$$"
+SH
+  PATH="$slowbin:$PATH" "$SCRIPTS/rev-status.sh" "$S" > "$T/killed-lookup-line"
+  assert_grep "a terminated process lookup leaves the seat status unknown" "$T/killed-lookup-line" \
+    'sol: process status unavailable'
+  "$SCRIPTS/rev-status.sh" "$S" > "$T/recovered-launch-line"
+  assert_grep "a subsequent process lookup can confirm the reviewer is still running" "$T/recovered-launch-line" \
+    'sol: running'
 }
 
 test_status_requires_an_agent_task_id() {

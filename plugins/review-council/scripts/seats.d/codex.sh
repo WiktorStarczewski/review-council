@@ -348,7 +348,7 @@ EOF
         ready)
           # The read audit, replayed over the stream so far, names each proof it has not credited,
           # such as a site read only in a voided turn, and the seat reads it before finalizing.
-          REVIEW_GAPS=$(stage_helper --review-gaps "$RAW" --seat "$SEAT" \
+          REVIEW_GAPS=$(stage_helper --review-gaps "$RAW" --seat "$SEAT" --stage-dir "$STAGE_DIR" \
             "${REFUSAL_ARGS[@]}") || exit 1
           if [ -z "$REVIEW_GAPS" ]; then
             REVIEW_READY=1

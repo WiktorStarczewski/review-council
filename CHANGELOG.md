@@ -8,6 +8,11 @@
 - Give Codex one bounded turn in the same review to verify missing citations before the final audit.
 - Carry forward audited proof for independent, unchanged fix-plan clusters when the frozen source and scope still match.
 
+## 0.10.24
+
+- Report an unavailable process lookup without marking the reviewer interrupted.
+- Reuse validated Codex evidence during gap checks before the final proof audit.
+
 ## 0.10.23
 
 - Repair a failed assignment against its frozen PR revision while other reviewers finish.
