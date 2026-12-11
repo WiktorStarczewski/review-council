@@ -174,7 +174,10 @@ def plan_assignment_completed(label, seat, manifest=None, current_sha=None, veri
         return False
     reuse = manifest['plan'].get('reuse')
     if verify or reuse:
-        if reuse and result.get('findings'):
+        findings = result.get('findings')
+        if reuse and (not isinstance(findings, list) or any(
+                not isinstance(finding, dict) or finding.get('severity') != 'P3'
+                for finding in findings)):
             return False
         command = [sys.executable, os.environ['REV_STATE_EVIDENCE'], 'verify-panel', session, label]
         return subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL).returncode == 0

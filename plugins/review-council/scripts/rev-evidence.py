@@ -4501,6 +4501,8 @@ def plan_reuse_reference(session, label, raw, clusters, boundary, seat, evidence
         # Every prior objection must face the current reviewer. Ambiguous findings
         # make the whole plan fresh, including citations that span more than one cluster.
         for finding in json.loads(result_raw)['findings']:
+            if finding['severity'] == 'P3':
+                continue
             if finding['file'] == previous_plan['artifact']:
                 if not any(old[cluster_id][1] <= finding['line_start']
                            <= finding['line_end'] <= old[cluster_id][2]
