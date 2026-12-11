@@ -21,6 +21,11 @@ class PrProgressTests(unittest.TestCase):
         directory = Path(temporary.name)
         self.fixture = fixture = PromotionFixture(directory)
         fixture.freeze()
+        roster_path = fixture.session / 'roster.json'
+        roster = json.loads(roster_path.read_text())
+        next(seat for seat in roster['seats'] if seat['seat'] == 'second').update(
+            model='gpt-5.6-sol', effort='high', extra=False)
+        roster_path.write_text(json.dumps(roster))
         fixture.git('checkout', '-qb', 'feat')
         fixture.git('branch', '-f', 'main', fixture.base)
         fixture.write('change.txt', 'reviewed\n')
@@ -90,6 +95,39 @@ class PrProgressTests(unittest.TestCase):
         self.assertEqual(manifest['snapshot_tree'], values['pr_progress_tree'])
         self.assertIn('pr_progress', manifest)
         self.assertEqual(self.original, {name: (self.fixture.session / name).read_bytes() for name in self.original})
+
+
+    def test_repair_inherits_progressed_source_while_sibling_is_active(self):
+        values = self.advance()
+        parent = self.prepare('progressed', **values)
+        parent_path = self.fixture.session / 'rprogressed-evidence.manifest.json'
+        parent_bytes = parent_path.read_bytes()
+        (self.fixture.session / 'rprogressed-sol.audit-invalid.json').write_text('{}')
+        token = 'a' * 32
+        reservation = self.attempt_call('reserve', token, label='progressed', seat='third')
+        self.assertEqual(reservation.returncode, 0, reservation.stderr)
+        attempt = self.module.attempt_module()
+        prompt = self.fixture.session / 'rprogressed-third.prompt.md'
+        record, _ = attempt.record_path(self.fixture.session, 'progressed', 'third', prompt)
+        active_bytes = record.read_bytes()
+        self.assertEqual(json.loads(active_bytes)['active_launch'], token)
+
+        child_args = dict(phase='repair', full_seat=None, parent_assignment='progressed:sol',
+                          assignment=['second=' + parent['assignments']['sol']['bundle']])
+        child = self.prepare('progressedx', **child_args)
+        child_path = self.fixture.session / 'rprogressedx-evidence.manifest.json'
+        self.module.validated_manifest(child_path)
+        self.assertEqual(child['snapshot_tree'], parent['snapshot_tree'])
+        self.assertEqual(child['source'], parent['source'])
+        self.assertEqual(child['parent_assignment']['manifest_sha256'], self.module.digest(parent_bytes))
+        self.assertEqual(parent_path.read_bytes(), parent_bytes)
+        self.assertEqual(record.read_bytes(), active_bytes)
+
+        self.fixture.write('change.txt', 'new controller change\n')
+        with self.assertRaisesRegex(ValueError, 'checkout or index changed'):
+            self.prepare('progressedx2', **child_args)
+        with self.assertRaisesRegex(ValueError, 'unfinished provider launch'):
+            self.prepare('different-source', **values)
 
 
     def test_undeclared_head_and_dirty_changes_still_refuse(self):
@@ -261,14 +299,14 @@ class PrProgressTests(unittest.TestCase):
             self.module.validated_manifest(self.fixture.session / 'rbefore-push-evidence.manifest.json')
 
 
-    def attempt_call(self, command, token=None, code=None):
+    def attempt_call(self, command, token=None, code=None, *, label='initial', seat='sol'):
         import subprocess
         from test_deleted_source_proof import SCRIPTS
-        prompt = self.fixture.session / 'rinitial-sol.prompt.md'
+        prompt = self.fixture.session / f'r{label}-{seat}.prompt.md'
         if not prompt.exists():
             prompt.write_text('Canonical launch lifecycle fixture.\n')
         arguments = ['python3', str(SCRIPTS / 'lib/rev-attempt.py'), command,
-                     str(self.fixture.session), 'initial', 'sol', str(prompt)]
+                     str(self.fixture.session), label, seat, str(prompt)]
         if code is not None:
             arguments.append(str(code))
         if token is not None:
