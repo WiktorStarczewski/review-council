@@ -1,4 +1,6 @@
 """Boundary source proofs retain the component that assigned the source row."""
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -41,9 +43,18 @@ class CodeProofOwnershipTests(unittest.TestCase):
 
             index = (fixture.session / 'r1-evidence.md').read_text()
             self.assertIn('../node_modules/.cache/venue.mjs', index)
-            for document in (index, fixture.prompt.read_text()):
-                with self.subTest(document=document is index):
-                    self.assertIn('when the changed export is in your assigned patch', document[:40000])
+            shared_manifest, manifest_hash = evidence.validated_manifest(fixture.manifest_path)
+            specialist = next(seat for seat, assignment in shared_manifest['assignments'].items()
+                              if sibling in evidence.seat_assigned_files(assignment, shared_manifest['components'])
+                              and producer not in evidence.seat_assigned_files(
+                                  assignment, shared_manifest['components']))
+            scoped_prompt = io.StringIO()
+            with redirect_stdout(scoped_prompt):
+                evidence.render_seat(shared_manifest, manifest_hash, specialist, None)
+            for name, document in (('index', index), ('scoped prompt', scoped_prompt.getvalue())):
+                with self.subTest(document=name):
+                    self.assertIn('when the changed export is in your assigned patch', document)
+                    self.assertIn('Other assignments use the same index.', document)
 
     def test_boundary_only_changed_symbol_keeps_routed_specialist_owner(self):
         evidence = load_evidence()
