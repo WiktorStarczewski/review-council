@@ -394,6 +394,11 @@ class StageRepairTests(unittest.TestCase):
         transcript = self.drive(seat, {stage: lambda listed: []})
         self.assertEqual([reads(step[1]) for step in transcript[stage:stage + 2]],
                          [[planned[stage - 1][0]], [planned[stage - 1][1]]])
+        for step in transcript[stage - 1:stage + 2]:
+            with self.subTest(prompt=Path(step[1]).name):
+                self.assertIn(
+                    'Each listed artifact path is permitted for this turn even if its parent directory is denied.',
+                    Path(step[1]).read_text())
         self.assertEqual(transcript[-1], ['done'])
         self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
 
