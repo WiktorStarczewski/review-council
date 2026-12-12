@@ -791,6 +791,13 @@ BASH
         "$launcher" escalate-sol "$S" 1x "$prompt"
       assert_eq "a terminal pair spends no third call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2
       assert_eq "a terminal pair leaves the same record" "$(seat_repair_attempt_state "$S")" '2 [2, 2] None'
+      cat > "$S/escalation.json" <<'JSON'
+{"version":1,"seat":"escalate-sol","family":"sol","adapter":"codex","model":"gpt-6.2-sol","effort":"high","lab":"openai","extra":false,"substitutes_for":"codex-luna-s2"}
+JSON
+      assert_exit "the same model on another assignment cannot reopen the terminal repair" 1 \
+        "$launcher" escalate-sol "$S" 1x "$prompt"
+      assert_eq "reselecting the model spends no third call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2
+      assert_eq "reselecting the model preserves proof history" "$(seat_repair_attempt_state "$S")" '2 [2, 2] None'
     fi
   )
 }
