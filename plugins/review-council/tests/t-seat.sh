@@ -404,6 +404,11 @@ assert ('The previous turn ran 1 of its 6 allowed command_execution calls and re
 assert 'All 4 repository tool calls are used.' in exhausted_prompt, exhausted_prompt
 required_review_prompt = (root / 'calls' / 'call-10.stdin').read_text(encoding='utf-8')
 assert 'Next evidence question:' in required_review_prompt and 'src/three.ts' in required_review_prompt, required_review_prompt
+completion = ('The runner verified that all scheduled prepared artifacts have already been read '
+              'in earlier explicit turns.')
+for prompt in (next_review_prompt, required_review_prompt, exhausted_prompt, first_review_prompt):
+    assert prompt.count(completion) == 1, prompt
+    assert 'Do not reread prepared artifacts.' in prompt, prompt
 assert 'Return the final findings JSON' in final_prompt, final_prompt
 for args, expected_schema in (
         (first_review_args, 'review-turn.schema.json'),
@@ -517,6 +522,7 @@ assert 'Review this unprepared assignment.' in first_prompt, first_prompt
 assert 'Evidence navigation index:' in first_prompt, first_prompt
 assert 'no prepared evidence was read in an earlier turn' in first_prompt, first_prompt
 assert 'already been read in earlier explicit turns' not in first_prompt, first_prompt
+assert 'already been read in earlier explicit turns' not in next_prompt, next_prompt
 assert 'Next evidence question:' in next_prompt and 'src/required.ts:1-1' in next_prompt, next_prompt
 assert 'Return the final findings JSON' in final_prompt, final_prompt
 events = [json.loads(line) for line in (root / 'raw.ndjson').read_text().splitlines()]
