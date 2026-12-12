@@ -45,12 +45,14 @@ except Exception as e:  # noqa: BLE001 - an unreadable roster is "no seat", the 
 for k in ('adapter', 'model', 'effort', 'mode'):
     v = row.get(k)
     print('' if v is None else str(v))
+print('reserve-repair-retry' if row.get('exact_repair_retry') else 'reserve')
 PY
 ) || { echo "rev-seat: no seat '$SEAT' in $ROSTER - run preflight first" >&2; exit 1; }
 ADAPTER=$(printf '%s\n' "$SEATDEF" | sed -n 1p)
 MODEL=$(printf '%s\n' "$SEATDEF" | sed -n 2p)
 ROSTER_EFFORT=$(printf '%s\n' "$SEATDEF" | sed -n 3p)
 MODE=$(printf '%s\n' "$SEATDEF" | sed -n 4p)
+RESERVE_COMMAND=$(printf '%s\n' "$SEATDEF" | sed -n 5p)
 [ -n "$ADAPTER" ] && [ -n "$MODEL" ] || { echo "rev-seat: seat '$SEAT' has no adapter/model in $ROSTER - run preflight first" >&2; exit 1; }
 case "$ADAPTER" in
   agent) echo "rev-seat: seat '$SEAT' is the Agent tool seat - the skill launches it, rev-seat.sh cannot" >&2; exit 1;;
@@ -236,7 +238,8 @@ attempt=0
 while :; do
   attempt=$((attempt+1))
   RESERVING=1
-  reserve_error=$(python3 "$HERE/lib/rev-attempt.py" reserve "$SESSION" "$ROUND" "$SEAT" "$PROMPT" "$LAUNCH_TOKEN" 2>&1)
+  reserve_error=$(python3 "$HERE/lib/rev-attempt.py" "$RESERVE_COMMAND" "$SESSION" "$ROUND" "$SEAT" "$PROMPT" "$LAUNCH_TOKEN" 2>&1)
+  RESERVE_COMMAND=reserve
   reserve_rc=$?
   [ "$reserve_rc" -ne 0 ] || RESERVED=1
   if [ -n "$SIGNAL_EXIT" ] && [ "$RESERVED" != 1 ]; then

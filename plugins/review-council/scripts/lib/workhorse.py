@@ -703,8 +703,8 @@ def prepared_repair_retry(roster_path, panel, seat, prompt):
         return None
     if prompt.resolve() != session / f'r{panel}-{seat}.prompt.md':
         raise ValueError('repair retry must use its prepared prompt')
-    receipt = attempts.completed_attempt(session, panel, seat, prompt, allow_missing_exit=True)
-    if receipt is None or receipt['exit'] not in ('1', '2', '4'):
+    prompt_hash = attempts.repair_retry_prompt_sha256(session, panel, seat, prompt)
+    if prompt_hash is None:
         raise ValueError('repair retry has no matching failed launch')
     prompt_bytes = attempts.private_bytes(prompt)
     manifest_hash = hashlib.sha256(raw).hexdigest()
@@ -713,7 +713,7 @@ def prepared_repair_retry(roster_path, panel, seat, prompt):
                     if line.startswith('Evidence manifest SHA-256:')]
     if (manifest.get('session') != str(session)
             or manifest['inputs']['roster.json'] != roster_hash
-            or hashlib.sha256(prompt_bytes).hexdigest() != receipt['record']['prompt_sha256']
+            or hashlib.sha256(prompt_bytes).hexdigest() != prompt_hash
             or declarations != ['Evidence manifest SHA-256: ' + manifest_hash]):
         raise ValueError('repair retry does not match its prepared proof')
     return executor
@@ -726,7 +726,7 @@ def lookup_launch(roster_path, seat, *, panel=None, prompt=None):
     if panel is not None and prompt is not None and seat.startswith('escalate-'):
         retry = prepared_repair_retry(path, panel, seat, Path(prompt))
         if retry is not None:
-            return retry
+            return dict(retry, exact_repair_retry=True)
     document = _roster_document(path)
     matched = None
     for row in document.get('seats') or []:
