@@ -25,7 +25,7 @@ if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
 import context_budget
-from review_limits import MANIFEST_MAX_BYTES, mandatory_repository_read_limit_for_seat
+import review_limits
 from roster import (AGY_MODEL_RE, AUTH_FAILURE, CLAUDE_SESSION_ENV, QUOTA_FAILURE, agy_catalog,
                     claude_cli_reason, codex_catalog, codex_catalog_path, codex_suffix,
                     reasoning_efforts)
@@ -416,7 +416,7 @@ def holds_assignment(load, adapter, model):
         if budget is not None and tokens > budget:
             return False
     reads = load.get('reads')
-    return reads is None or reads <= mandatory_repository_read_limit_for_seat(
+    return reads is None or reads <= review_limits.mandatory_repository_read_limit_for_seat(
         True, load.get('target'), model)
 
 
@@ -688,7 +688,7 @@ def prepared_repair_launch(roster_path, panel, seat, prompt):
         raise ValueError('invalid repair panel label')
     attempts = _attempt_module()
     try:
-        raw = attempts.private_bytes(session / f'r{panel}-evidence.manifest.json', MANIFEST_MAX_BYTES)
+        raw = attempts.private_bytes(session / f'r{panel}-evidence.manifest.json', review_limits.MANIFEST_MAX_BYTES)
     except FileNotFoundError:
         return None
     manifest = json.loads(raw)
