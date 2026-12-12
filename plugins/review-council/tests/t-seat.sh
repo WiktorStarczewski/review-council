@@ -721,6 +721,12 @@ JSON
     "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
     assert_eq "wrong proof spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
     mv "$S/original-prompt" "$prompt" || return
+    cp "$manifest" "$S/original-manifest"
+    printf '\n' >> "$manifest"
+    "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
+    assert_grep "changed manifest refuses the original prompt" "$S/bad.err" 'does not match its prepared proof'
+    assert_eq "changed manifest spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
+    mv "$S/original-manifest" "$manifest" || return
     assert_exit "exact repair retry reaches the original provider after successor selection changes" 2 \
       "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt"
     assert_eq "exact retry launches the provider once more" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2

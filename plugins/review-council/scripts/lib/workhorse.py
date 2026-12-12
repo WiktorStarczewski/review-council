@@ -9,6 +9,7 @@ it is missing, not signed in, or out of credits, the writer falls through
 OpenAI Luna, then Anthropic Sonnet, then OpenAI Sol, then Anthropic Opus.
 Frontier review seats stay on the roster.
 """
+import hashlib
 import json
 import importlib.util
 import os
@@ -24,7 +25,7 @@ if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
 import context_budget
-from review_limits import mandatory_repository_read_limit_for_seat
+from review_limits import MANIFEST_MAX_BYTES, mandatory_repository_read_limit_for_seat
 from roster import (AGY_MODEL_RE, AUTH_FAILURE, CLAUDE_SESSION_ENV, QUOTA_FAILURE, agy_catalog,
                     claude_cli_reason, codex_catalog, codex_catalog_path, codex_suffix,
                     reasoning_efforts)
@@ -681,10 +682,51 @@ def share_row(row, seat):
     return dict(row, seat=seat, share_of=row['seat'], extra=False)
 
 
-def lookup_launch(roster_path, seat):
+def prepared_repair_retry(roster_path, panel, seat, prompt):
+    session = roster_path.parent.resolve()
+    if not PANEL_LABEL.fullmatch(panel):
+        raise ValueError('invalid repair panel label')
+    attempts = _attempt_module()
+    try:
+        raw = attempts.private_bytes(session / f'r{panel}-evidence.manifest.json', MANIFEST_MAX_BYTES)
+    except FileNotFoundError:
+        return None
+    manifest = json.loads(raw)
+    executor = replacement_executor_row(manifest)
+    if executor is None:
+        return None
+    if manifest.get('label') != panel or executor['seat'] != seat:
+        raise ValueError('repair launch does not match its prepared executor')
+    current = escalation_row(session)
+    if current is not None and all(current.get(key) == executor[key]
+                                   for key in ('seat', 'adapter', 'model', 'effort')):
+        return None
+    if prompt.resolve() != session / f'r{panel}-{seat}.prompt.md':
+        raise ValueError('repair retry must use its prepared prompt')
+    receipt = attempts.completed_attempt(session, panel, seat, prompt, allow_missing_exit=True)
+    if receipt is None or receipt['exit'] not in ('1', '2', '4'):
+        raise ValueError('repair retry has no matching failed launch')
+    prompt_bytes = attempts.private_bytes(prompt)
+    manifest_hash = hashlib.sha256(raw).hexdigest()
+    roster_hash = hashlib.sha256(attempts.private_bytes(roster_path)).hexdigest()
+    declarations = [line for line in prompt_bytes.decode('utf-8').splitlines()
+                    if line.startswith('Evidence manifest SHA-256:')]
+    if (manifest.get('session') != str(session)
+            or manifest['inputs']['roster.json'] != roster_hash
+            or hashlib.sha256(prompt_bytes).hexdigest() != receipt['record']['prompt_sha256']
+            or declarations != ['Evidence manifest SHA-256: ' + manifest_hash]):
+        raise ValueError('repair retry does not match its prepared proof')
+    return executor
+
+
+def lookup_launch(roster_path, seat, *, panel=None, prompt=None):
     """Roster row, or the workhorse, chain-escalation or capacity-share row when that seat is not
     on it."""
     path = Path(roster_path)
+    if panel is not None and prompt is not None and seat.startswith('escalate-'):
+        retry = prepared_repair_retry(path, panel, seat, Path(prompt))
+        if retry is not None:
+            return retry
     document = _roster_document(path)
     matched = None
     for row in document.get('seats') or []:

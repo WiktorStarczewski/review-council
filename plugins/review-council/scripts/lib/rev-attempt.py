@@ -256,12 +256,18 @@ def ended_by_incomplete_proof(session: Path, panel: str, seat: str, prompt: Path
                 and incomplete_proof(session / f'r{panel}-{seat}.json')))
 
 
-def completed_attempt(session: Path, panel: str, seat: str, prompt: Path):
+def completed_attempt(session: Path, panel: str, seat: str, prompt: Path, *, allow_missing_exit=False):
+    # The exact-retry launcher clears the old exit before reserving the next attempt.
     try:
         path, identity = record_path(session, panel, seat, prompt)
         raw = private_bytes(path)
         current = json.loads(raw)
-        final = private_bytes(session / f'r{panel}-{seat}.exit').strip().decode('ascii')
+        try:
+            final = private_bytes(session / f'r{panel}-{seat}.exit').strip().decode('ascii')
+        except FileNotFoundError:
+            if not allow_missing_exit:
+                return None
+            final = None
     except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return None
     calls = current.get('calls') if isinstance(current, dict) else None
@@ -275,11 +281,11 @@ def completed_attempt(session: Path, panel: str, seat: str, prompt: Path):
             or current.get('terminal_intent') is not None
             or not isinstance(launches, list) or len(launches) != calls
             or any(type(code) is not int or str(code) not in RECORDED_EXITS for code in launches)
-            or str(launches[-1]) != final or final not in RECORDED_EXITS
+            or (final is not None and str(launches[-1]) != final)
             or not isinstance(token, str) or len(token) != 32
             or not set(token) <= set('0123456789abcdef')):
         return None
-    return {'exit': final, 'path': path, 'raw': raw, 'record': current,
+    return {'exit': str(launches[-1]), 'path': path, 'raw': raw, 'record': current,
             'sha256': hashlib.sha256(raw).hexdigest()}
 
 

@@ -32,12 +32,13 @@ done
 # --- the roster decides the seat ------------------------------------------------------------------
 ROSTER="$SESSION/roster.json"
 [ -f "$ROSTER" ] || { echo "rev-seat: no roster at $ROSTER - run preflight first" >&2; exit 1; }
-SEATDEF=$(REV_LIB="$HERE/lib" REV_ROSTER_FILE="$ROSTER" REV_SEAT="$SEAT" python3 - <<'PY'
+SEATDEF=$(REV_LIB="$HERE/lib" REV_ROSTER_FILE="$ROSTER" REV_SEAT="$SEAT" REV_PANEL="$ROUND" REV_SEAT_PROMPT="$PROMPT" python3 - <<'PY'
 import os, sys
 sys.path.insert(0, os.environ['REV_LIB'])
 try:
     from workhorse import lookup_launch
-    row = lookup_launch(os.environ['REV_ROSTER_FILE'], os.environ['REV_SEAT'])
+    row = lookup_launch(os.environ['REV_ROSTER_FILE'], os.environ['REV_SEAT'],
+                        panel=os.environ['REV_PANEL'], prompt=os.environ['REV_SEAT_PROMPT'])
 except Exception as e:  # noqa: BLE001 - an unreadable roster is "no seat", the caller re-runs preflight
     print(f"unreadable roster: {e}", file=sys.stderr)
     sys.exit(1)
