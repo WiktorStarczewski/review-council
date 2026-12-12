@@ -239,8 +239,8 @@ while :; do
   attempt=$((attempt+1))
   RESERVING=1
   reserve_error=$(python3 "$HERE/lib/rev-attempt.py" "$RESERVE_COMMAND" "$SESSION" "$ROUND" "$SEAT" "$PROMPT" "$LAUNCH_TOKEN" 2>&1)
-  RESERVE_COMMAND=reserve
   reserve_rc=$?
+  RESERVE_COMMAND=reserve
   [ "$reserve_rc" -ne 0 ] || RESERVED=1
   if [ -n "$SIGNAL_EXIT" ] && [ "$RESERVED" != 1 ]; then
     # A process-group signal can kill reserve after its durable token write.
