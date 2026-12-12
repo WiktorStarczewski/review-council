@@ -1,0 +1,22 @@
+name: Resumed shell quote guidance
+on:
+  push:
+    branches: [ci/council-review-quote-guide-green-20261212]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 4c39efa0e10f946aaa9a39cb696f517810217d73
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "4c39efa0e10f946aaa9a39cb696f517810217d73"
+      - name: Check the opening and resumed prompts
+        run: bash plugins/review-council/tests/run-tests.sh seat_codex_continues_a_review_turn_over_its_call_limit
+      - name: Check a refused command still terminates the review
+        if: always()
+        run: bash plugins/review-council/tests/run-tests.sh seat_codex_refuses_a_review_command_the_read_audit_rejects
