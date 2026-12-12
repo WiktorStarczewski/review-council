@@ -1025,6 +1025,8 @@ test_seat_codex_continues_a_review_turn_over_its_call_limit() {
     assert_eq "a Luna review turn of seven small calls continues and finalizes" "$?" 0
     assert_eq "opening and resumed prompts treat the two-read target as pacing" "$(grep -lF \
       'Aim for at most two source reads per investigation turn' "$S"/calls/call-*.stdin | wc -l | tr -d ' ')" 2
+    assert_eq "opening and resumed prompts remind reviewers to avoid unmatched shell quotes" "$(grep -lF \
+      'Use a fixed string without embedded quotes and close each quoted path.' "$S"/calls/call-*.stdin | wc -l | tr -d ' ')" 2
     assert_eq "the findings prompt does not self-reject a valid proof for pacing" "$(grep -lF \
       'A pacing overrun alone does not make proof incomplete.' "$S"/calls/call-*.stdin | wc -l | tr -d ' ')" 1
     assert_grep "the seat log records the pacing overrun" "$S/r1-codex-luna.log" \
