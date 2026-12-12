@@ -845,9 +845,9 @@ def main():
         session = Path(sys.argv[2]).resolve()
         with session_input_lock(session):
             return record_provider_cancellation(session, *sys.argv[3:])
-    exact_retry = command == 'reserve-repair-retry' and len(sys.argv) == 7
-    if exact_retry:
-        command = 'reserve'
+    repair_reservation = None
+    if command in ('reserve-prepared-repair', 'reserve-repair-retry') and len(sys.argv) == 7:
+        repair_reservation, command = command, 'reserve'
     if (command, len(sys.argv)) not in (('check', 6), ('reserve', 6), ('reserve', 7), ('record', 7), ('record', 8), ('complete', 8)):
         return 1
     token = sys.argv[-1] if (command, len(sys.argv)) in (('reserve', 7), ('record', 8), ('complete', 8)) else None
@@ -856,10 +856,10 @@ def main():
     session = Path(sys.argv[2]).resolve()
     # Preparation holds this lock through its final idle scan and generation publication.
     with session_input_lock(session):
-        return _main_locked(session, command, token, exact_retry)
+        return _main_locked(session, command, token, repair_reservation)
 
 
-def _main_locked(session, command, token, exact_retry):
+def _main_locked(session, command, token, repair_reservation):
     panel, seat = sys.argv[3], sys.argv[4]
     safe = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
     if not panel or not seat or not set(panel) <= safe or not set(seat) <= safe:
@@ -903,8 +903,15 @@ def _main_locked(session, command, token, exact_retry):
         try:
             descriptor = open_existing_private(path)
         except FileNotFoundError:
-            if command != 'reserve' or exact_retry:
+            if command != 'reserve' or repair_reservation == 'reserve-repair-retry':
                 return 1
+            if repair_reservation == 'reserve-prepared-repair':
+                # A different prompt hash cannot open another launch history for this prepared panel and seat.
+                for prior in directory.glob('*.json'):
+                    record = json.loads(private_bytes(prior))
+                    if record.get('panel') == panel and record.get('seat') == seat:
+                        print('prepared repair already has a launch history', file=sys.stderr)
+                        return 1
             try:
                 archived_stream = archive_stream(session, panel, seat)
             except OSError:
@@ -934,7 +941,10 @@ def _main_locked(session, command, token, exact_retry):
                 current = json.load(stream)
             except (json.JSONDecodeError, ValueError):
                 return 1
-            if exact_retry and retryable_repair_failure(current, identity) is None:
+            if repair_reservation == 'reserve-prepared-repair':
+                print('prepared repair already has a launch history', file=sys.stderr)
+                return 1
+            if repair_reservation == 'reserve-repair-retry' and retryable_repair_failure(current, identity) is None:
                 print('no outstanding exact repair retry for this seat generation', file=sys.stderr)
                 return 1
             if any(current.get(field) != value for field, value in identity.items()):

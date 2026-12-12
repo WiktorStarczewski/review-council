@@ -682,7 +682,7 @@ def share_row(row, seat):
     return dict(row, seat=seat, share_of=row['seat'], extra=False)
 
 
-def prepared_repair_retry(roster_path, panel, seat, prompt):
+def prepared_repair_launch(roster_path, panel, seat, prompt):
     session = roster_path.parent.resolve()
     if not PANEL_LABEL.fullmatch(panel):
         raise ValueError('invalid repair panel label')
@@ -697,15 +697,8 @@ def prepared_repair_retry(roster_path, panel, seat, prompt):
         return None
     if manifest.get('label') != panel or executor['seat'] != seat:
         raise ValueError('repair launch does not match its prepared executor')
-    current = escalation_row(session)
-    if current is not None and all(current.get(key) == executor[key]
-                                   for key in ('seat', 'adapter', 'model', 'effort')):
-        return None
     if prompt.resolve() != session / f'r{panel}-{seat}.prompt.md':
-        raise ValueError('repair retry must use its prepared prompt')
-    prompt_hash = attempts.repair_retry_prompt_sha256(session, panel, seat, prompt)
-    if prompt_hash is None:
-        raise ValueError('repair retry has no matching failed launch')
+        raise ValueError('repair launch must use its prepared prompt')
     prompt_bytes = attempts.private_bytes(prompt)
     manifest_hash = hashlib.sha256(raw).hexdigest()
     roster_hash = hashlib.sha256(attempts.private_bytes(roster_path)).hexdigest()
@@ -713,10 +706,16 @@ def prepared_repair_retry(roster_path, panel, seat, prompt):
                     if line.startswith('Evidence manifest SHA-256:')]
     if (manifest.get('session') != str(session)
             or manifest['inputs']['roster.json'] != roster_hash
-            or hashlib.sha256(prompt_bytes).hexdigest() != prompt_hash
             or declarations != ['Evidence manifest SHA-256: ' + manifest_hash]):
-        raise ValueError('repair retry does not match its prepared proof')
-    return executor
+        raise ValueError('repair launch does not match its prepared proof')
+    prompt_hash = attempts.repair_retry_prompt_sha256(session, panel, seat, prompt)
+    if prompt_hash == hashlib.sha256(prompt_bytes).hexdigest():
+        return dict(executor, reserve_command='reserve-repair-retry')
+    current = escalation_row(session)
+    if current is not None and all(current.get(key) == executor[key]
+                                   for key in ('seat', 'adapter', 'model', 'effort')):
+        return dict(executor, reserve_command='reserve-prepared-repair')
+    raise ValueError('repair retry has no matching failed launch')
 
 
 def lookup_launch(roster_path, seat, *, panel=None, prompt=None):
@@ -724,9 +723,9 @@ def lookup_launch(roster_path, seat, *, panel=None, prompt=None):
     on it."""
     path = Path(roster_path)
     if panel is not None and prompt is not None and seat.startswith('escalate-'):
-        retry = prepared_repair_retry(path, panel, seat, Path(prompt))
-        if retry is not None:
-            return dict(retry, exact_repair_retry=True)
+        prepared = prepared_repair_launch(path, panel, seat, Path(prompt))
+        if prepared is not None:
+            return prepared
     document = _roster_document(path)
     matched = None
     for row in document.get('seats') or []:
@@ -745,9 +744,9 @@ def lookup_launch(roster_path, seat, *, panel=None, prompt=None):
         return matched
     if record is not None and record.get('seat') == seat:
         return seat_row(record)
-    escalation = read_escalation(path.parent / 'escalation.json')
+    escalation = escalation_row(path.parent)
     if escalation is not None and escalation.get('seat') == seat:
-        return escalation_row(path.parent)
+        return escalation
     share = SHARE_SEAT.fullmatch(seat)
     owner = next((row for row in document.get('seats') or []
                   if isinstance(row, dict) and share and row.get('seat') == share.group(1)), None)

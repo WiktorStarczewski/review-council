@@ -45,7 +45,8 @@ except Exception as e:  # noqa: BLE001 - an unreadable roster is "no seat", the 
 for k in ('adapter', 'model', 'effort', 'mode'):
     v = row.get(k)
     print('' if v is None else str(v))
-print('reserve-repair-retry' if row.get('exact_repair_retry') else 'reserve')
+command = row.get('reserve_command') if os.environ['REV_SEAT'].startswith('escalate-') else None
+print(command if command in ('reserve-repair-retry', 'reserve-prepared-repair') else 'reserve')
 PY
 ) || { echo "rev-seat: no seat '$SEAT' in $ROSTER - run preflight first" >&2; exit 1; }
 ADAPTER=$(printf '%s\n' "$SEATDEF" | sed -n 1p)
