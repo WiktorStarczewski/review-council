@@ -32,24 +32,28 @@ done
 # --- the roster decides the seat ------------------------------------------------------------------
 ROSTER="$SESSION/roster.json"
 [ -f "$ROSTER" ] || { echo "rev-seat: no roster at $ROSTER - run preflight first" >&2; exit 1; }
-SEATDEF=$(REV_LIB="$HERE/lib" REV_ROSTER_FILE="$ROSTER" REV_SEAT="$SEAT" python3 - <<'PY'
+SEATDEF=$(REV_LIB="$HERE/lib" REV_ROSTER_FILE="$ROSTER" REV_SEAT="$SEAT" REV_PANEL="$ROUND" REV_SEAT_PROMPT="$PROMPT" python3 - <<'PY'
 import os, sys
 sys.path.insert(0, os.environ['REV_LIB'])
 try:
     from workhorse import lookup_launch
-    row = lookup_launch(os.environ['REV_ROSTER_FILE'], os.environ['REV_SEAT'])
+    row = lookup_launch(os.environ['REV_ROSTER_FILE'], os.environ['REV_SEAT'],
+                        panel=os.environ['REV_PANEL'], prompt=os.environ['REV_SEAT_PROMPT'])
 except Exception as e:  # noqa: BLE001 - an unreadable roster is "no seat", the caller re-runs preflight
     print(f"unreadable roster: {e}", file=sys.stderr)
     sys.exit(1)
 for k in ('adapter', 'model', 'effort', 'mode'):
     v = row.get(k)
     print('' if v is None else str(v))
+command = row.get('reserve_command') if os.environ['REV_SEAT'].startswith('escalate-') else None
+print(command if command in ('reserve-repair-retry', 'reserve-prepared-repair') else 'reserve')
 PY
 ) || { echo "rev-seat: no seat '$SEAT' in $ROSTER - run preflight first" >&2; exit 1; }
 ADAPTER=$(printf '%s\n' "$SEATDEF" | sed -n 1p)
 MODEL=$(printf '%s\n' "$SEATDEF" | sed -n 2p)
 ROSTER_EFFORT=$(printf '%s\n' "$SEATDEF" | sed -n 3p)
 MODE=$(printf '%s\n' "$SEATDEF" | sed -n 4p)
+RESERVE_COMMAND=$(printf '%s\n' "$SEATDEF" | sed -n 5p)
 [ -n "$ADAPTER" ] && [ -n "$MODEL" ] || { echo "rev-seat: seat '$SEAT' has no adapter/model in $ROSTER - run preflight first" >&2; exit 1; }
 case "$ADAPTER" in
   agent) echo "rev-seat: seat '$SEAT' is the Agent tool seat - the skill launches it, rev-seat.sh cannot" >&2; exit 1;;
@@ -235,8 +239,9 @@ attempt=0
 while :; do
   attempt=$((attempt+1))
   RESERVING=1
-  reserve_error=$(python3 "$HERE/lib/rev-attempt.py" reserve "$SESSION" "$ROUND" "$SEAT" "$PROMPT" "$LAUNCH_TOKEN" 2>&1)
+  reserve_error=$(python3 "$HERE/lib/rev-attempt.py" "$RESERVE_COMMAND" "$SESSION" "$ROUND" "$SEAT" "$PROMPT" "$LAUNCH_TOKEN" 2>&1)
   reserve_rc=$?
+  RESERVE_COMMAND=reserve
   [ "$reserve_rc" -ne 0 ] || RESERVED=1
   if [ -n "$SIGNAL_EXIT" ] && [ "$RESERVED" != 1 ]; then
     # A process-group signal can kill reserve after its durable token write.

@@ -747,6 +747,70 @@ def restore_stream(archived, raw):
     os.replace(archived, raw)
 
 
+def terminal_completion_intent(current, identity):
+    intent = current.get('terminal_intent')
+    if intent is None:
+        return None
+    calls = current.get('calls')
+    if (any(current.get(key) != value for key, value in identity.items())
+            or current.get('lifecycle_version') != 2
+            or not isinstance(intent, dict) or set(intent) != {'token', 'calls', 'exit'}
+            or type(calls) is not int or calls < 1
+            or type(current.get('completed_calls')) is not int
+            or not 0 <= current['completed_calls'] < calls
+            or type(intent['calls']) is not int or intent['calls'] != calls
+            or type(intent['exit']) is not int or str(intent['exit']) not in RECORDED_EXITS
+            or not isinstance(intent['token'], str) or len(intent['token']) != 32
+            or not set(intent['token']) <= set('0123456789abcdef')
+            or intent['token'] != current.get('active_launch')):
+        raise ValueError('unbound terminal completion intent')
+    return intent
+
+
+def retryable_repair_failure(current, identity):
+    """Only the first failed wrapper grants a retry, even if it made two raw calls."""
+    if (not isinstance(current, dict)
+            or any(current.get(key) != value for key, value in identity.items())
+            or current.get('lifecycle_version') != 2
+            or type(current.get('calls')) is not int or current['calls'] not in (1, 2)
+            or type(current.get('completed_calls')) is not int):
+        return None
+    launches = current.get('launches', [])
+    intent = terminal_completion_intent(current, identity)
+    if intent is not None:
+        if launches != [] or current['completed_calls'] != 0:
+            return None
+        exit_code = intent['exit']
+    else:
+        token = current.get('last_launch')
+        if (not isinstance(launches, list) or len(launches) != 1
+                or current['completed_calls'] != current['calls']
+                or current.get('active_launch') is not None
+                or not isinstance(token, str) or len(token) != 32
+                or not set(token) <= set('0123456789abcdef')):
+            return None
+        exit_code = launches[0]
+    return exit_code if type(exit_code) is int and exit_code in (1, 2, 4) else None
+
+
+def repair_retry_prompt_sha256(session, panel, seat, prompt):
+    try:
+        path, identity = record_path(session, panel, seat, prompt)
+        exit_code = retryable_repair_failure(json.loads(private_bytes(path)), identity)
+        if exit_code is None:
+            return None
+        # The controller can clear the old exit before retrying. Recovery still happens under the lock.
+        try:
+            final = private_bytes(session / f'r{panel}-{seat}.exit').strip()
+        except FileNotFoundError:
+            final = str(exit_code).encode('ascii')
+        if final == str(exit_code).encode('ascii'):
+            return identity['prompt_sha256']
+    except (OSError, ValueError, RecursionError):
+        return None
+    return None
+
+
 def recover_completion(session, panel, seat, prompt):
     path, identity = record_path(session, panel, seat, prompt)
     if not path.exists():
@@ -760,22 +824,10 @@ def recover_completion(session, panel, seat, prompt):
             return
         if not isinstance(current, dict):
             return
-        intent = current.get('terminal_intent')
+        intent = terminal_completion_intent(current, identity)
         if intent is None:
             return
-        calls = current.get('calls')
-        if (any(current.get(key) != value for key, value in identity.items())
-                or current.get('lifecycle_version') != 2
-                or not isinstance(intent, dict) or set(intent) != {'token', 'calls', 'exit'}
-                or type(calls) is not int or calls < 1
-                or type(current.get('completed_calls')) is not int
-                or not 0 <= current['completed_calls'] < calls
-                or type(intent['calls']) is not int or intent['calls'] != calls
-                or type(intent['exit']) is not int or str(intent['exit']) not in RECORDED_EXITS
-                or not isinstance(intent['token'], str) or len(intent['token']) != 32
-                or not set(intent['token']) <= set('0123456789abcdef')
-                or intent['token'] != current.get('active_launch')):
-            raise ValueError('unbound terminal completion intent')
+        calls = current['calls']
         current['launches'] = [*current.get('launches', []), intent['exit']]
         current.update(completed_calls=calls, active_launch=None, last_launch=intent['token'])
         del current['terminal_intent']
@@ -793,6 +845,9 @@ def main():
         session = Path(sys.argv[2]).resolve()
         with session_input_lock(session):
             return record_provider_cancellation(session, *sys.argv[3:])
+    repair_reservation = None
+    if command in ('reserve-prepared-repair', 'reserve-repair-retry') and len(sys.argv) == 7:
+        repair_reservation, command = command, 'reserve'
     if (command, len(sys.argv)) not in (('check', 6), ('reserve', 6), ('reserve', 7), ('record', 7), ('record', 8), ('complete', 8)):
         return 1
     token = sys.argv[-1] if (command, len(sys.argv)) in (('reserve', 7), ('record', 8), ('complete', 8)) else None
@@ -801,10 +856,10 @@ def main():
     session = Path(sys.argv[2]).resolve()
     # Preparation holds this lock through its final idle scan and generation publication.
     with session_input_lock(session):
-        return _main_locked(session, command, token)
+        return _main_locked(session, command, token, repair_reservation)
 
 
-def _main_locked(session, command, token):
+def _main_locked(session, command, token, repair_reservation):
     panel, seat = sys.argv[3], sys.argv[4]
     safe = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-')
     if not panel or not seat or not set(panel) <= safe or not set(seat) <= safe:
@@ -848,8 +903,15 @@ def _main_locked(session, command, token):
         try:
             descriptor = open_existing_private(path)
         except FileNotFoundError:
-            if command != 'reserve':
+            if command != 'reserve' or repair_reservation == 'reserve-repair-retry':
                 return 1
+            if repair_reservation == 'reserve-prepared-repair':
+                # A different prompt hash cannot open another launch history for this prepared panel and seat.
+                for prior in directory.glob('*.json'):
+                    record = json.loads(private_bytes(prior))
+                    if record.get('panel') == panel and record.get('seat') == seat:
+                        print('prepared repair already has a launch history', file=sys.stderr)
+                        return 1
             try:
                 archived_stream = archive_stream(session, panel, seat)
             except OSError:
@@ -878,6 +940,12 @@ def _main_locked(session, command, token):
             try:
                 current = json.load(stream)
             except (json.JSONDecodeError, ValueError):
+                return 1
+            if repair_reservation == 'reserve-prepared-repair':
+                print('prepared repair already has a launch history', file=sys.stderr)
+                return 1
+            if repair_reservation == 'reserve-repair-retry' and retryable_repair_failure(current, identity) is None:
+                print('no outstanding exact repair retry for this seat generation', file=sys.stderr)
                 return 1
             if any(current.get(field) != value for field, value in identity.items()):
                 return 1

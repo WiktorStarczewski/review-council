@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.5
+
+- Retry a failed prepared replacement with its original model, effort, and evidence after successor selection changes.
+
 ## 0.11.4
 
 - Explain the exact-file grants on Codex prepared evidence turns so reviewers attempt the listed reads even when their parent directory is denied.

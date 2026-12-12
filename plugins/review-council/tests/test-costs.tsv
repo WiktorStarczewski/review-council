@@ -266,6 +266,7 @@ t-seat.sh::test_seat_codex	1	normal
 t-seat.sh::test_seat_codex_luna_allows_five_commands_per_review_turn	2	normal
 t-seat.sh::test_seat_codex_failure_reason_reaches_the_seat_log	1	normal
 t-seat.sh::test_seat_codex_repairs_a_prepared_evidence_under_read	2	normal
+t-seat.sh::test_seat_exact_repair_retry_uses_the_prepared_executor	2	normal
 t-seat.sh::test_seat_codex_refuses_evidence_over_its_context_window	2	normal
 t-seat.sh::test_seat_codex_capacity_refusal_is_terminal	2	normal
 t-seat.sh::test_seat_codex_resumes_unprepared_reviews	2	normal
