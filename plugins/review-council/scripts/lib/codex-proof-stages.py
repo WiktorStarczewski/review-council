@@ -607,6 +607,8 @@ def stage_prompt_text(number, total, kind, commands, repair=None):
         lines.append('The previous turn did not deliver the read below. Do not reread anything else.')
     lines.extend([
         'Read exactly the listed prepared artifact(s), in order, with one native shell tool call per line.',
+        'Each listed artifact path is permitted for this turn even if its parent directory is denied.',
+        'Run the listed commands directly without checking or listing their parent directories.',
         'Do not search, read anything else, review the change, or combine commands.',
         'After all reads succeed, respond exactly READ_STAGE_COMPLETE and stop.',
     ])
