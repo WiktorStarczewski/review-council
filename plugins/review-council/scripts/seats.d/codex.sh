@@ -179,6 +179,7 @@ else
   }
 
   THREAD_ID=""
+  PREPARED_EVIDENCE_STATUS=""
   if [ "$STAGE_COUNT" -gt 0 ]; then
     STAGE_PROFILES=0
     CODEX_VERSION=$(codex --version 2>/dev/null) || CODEX_VERSION=""
@@ -219,6 +220,7 @@ else
       fi
     done
     STAGE_FILESYSTEM=""
+    PREPARED_EVIDENCE_STATUS="The runner verified that all scheduled prepared artifacts have already been read in earlier explicit turns. Use the existing results. Do not reread prepared artifacts."
   fi
 
     cat > "$STAGE_DIR/review-turn.schema.json" <<'EOF'
@@ -258,11 +260,8 @@ EOF
         printf '%s\n\n' "This review runs in bounded explicit turns. The turn rules after the assignment below govern how you spend its repository-call allowance and what each turn returns: at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls per turn, searches included, and a status JSON instead of findings until a later prompt asks for them." \
           > "$REVIEW_PROMPT"
         stage_helper --compact-prompt "$PROMPT" >> "$REVIEW_PROMPT" || exit 1
-        if [ "$STAGE_COUNT" -gt 0 ]; then
-          cat >> "$REVIEW_PROMPT" <<'EOF'
-
-All prepared patch chunks, source-context packets, required source segments, and the evidence navigation index listed above have already been read in earlier explicit turns. Do not reread those prepared artifacts. Continue the assigned review using their contents already present in this conversation.
-EOF
+        if [ -n "$PREPARED_EVIDENCE_STATUS" ]; then
+          printf '\n%s\n' "$PREPARED_EVIDENCE_STATUS" >> "$REVIEW_PROMPT"
         else
           cat >> "$REVIEW_PROMPT" <<'EOF'
 
@@ -277,6 +276,7 @@ EOF
         NO_MORE_READS=1
         {
           printf '%s ' "$LAST_TURN" "All ${REVIEW_READ_BUDGET} repository tool calls are used."
+          printf '%s\n' "$PREPARED_EVIDENCE_STATUS"
           cat <<'EOF'
 The assignment's aggregate in-scope repository-read allowance is exhausted across all explicit turns. Do not use tools. Review the evidence and reasoning already in this conversation. Return status "ready" with an empty next_step if you can finish; otherwise return status "continue" and name the unfinished evidence obligation. Do not return findings yet.
 
@@ -287,7 +287,7 @@ EOF
       else
         {
           cat <<EOF
-Continue the same assigned review using the prepared evidence and prior review reasoning in this conversation. Do not reread prepared artifacts. For pacing, use at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls total this turn. Keep combined output within 32 KiB. ${TURN_OUTPUT_RULE} ${TURN_COUNT_RULE} ${TURN_SOURCE_RULE} ${TURN_COMMAND_RULE} The assignment's aggregate in-scope repository-read allowance applies across the full review and all explicit turns; it does not reset at a turn boundary. ${READS_USED} ${LAST_TURN} If more evidence is needed, return status "continue" and one concrete next evidence question in next_step. If ready to finish, return status "ready" with an empty next_step. Do not return findings yet.
+Continue the same assigned review using the evidence and prior reasoning in this conversation. ${PREPARED_EVIDENCE_STATUS} For pacing, use at most ${REVIEW_TURN_CALL_LIMIT} command_execution calls total this turn. Keep combined output within 32 KiB. ${TURN_OUTPUT_RULE} ${TURN_COUNT_RULE} ${TURN_SOURCE_RULE} ${TURN_COMMAND_RULE} The assignment's aggregate in-scope repository-read allowance applies across the full review and all explicit turns; it does not reset at a turn boundary. ${READS_USED} ${LAST_TURN} If more evidence is needed, return status "continue" and one concrete next evidence question in next_step. If ready to finish, return status "ready" with an empty next_step. Do not return findings yet.
 
 Next evidence question:
 EOF
