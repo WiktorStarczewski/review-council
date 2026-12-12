@@ -757,6 +757,29 @@ JSON
       assert_eq "changed manifest spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
       mv "$S/original-manifest" "$manifest" || return
     fi
+    if [ "$variant" = stale-reservation ]; then
+      local shim="$T/$variant-bin" real_python
+      real_python=$(command -v python3)
+      mkdir "$shim"
+      cat > "$shim/python3" <<'BASH'
+#!/bin/bash
+if [ "$1" = "$ATTEMPT_HELPER" ] && [ "$2" = reserve-repair-retry ]; then
+  PATH="$REAL_PATH" "$LAUNCHER" "$5" "$3" "$4" "$6" >/dev/null 2>&1
+  printf '%s\n' "$?" > "$COMPETING_EXIT"
+fi
+exec "$REAL_PYTHON" "$@"
+BASH
+      chmod +x "$shim/python3"
+      assert_exit "a stale launcher stops when locked reservation refuses" 1 env \
+        REAL_PYTHON="$real_python" REAL_PATH="$PATH" PATH="$shim:$PATH" \
+        ATTEMPT_HELPER="$SCRIPTS/lib/rev-attempt.py" LAUNCHER="$launcher" \
+        COMPETING_EXIT="$S/competing.exit" "$launcher" escalate-sol "$S" 1x "$prompt"
+      assert_eq "competing wrapper spent the one outstanding retry" "$(cat "$S/competing.exit")" 2
+      assert_eq "stale launcher spends no third call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2
+      assert_eq "stale launcher leaves completed history intact" "$(seat_repair_attempt_state "$S")" '2 [2, 2] None'
+      assert_eq "stale launcher preserves the competing wrapper's exit" "$(cat "$S/r1x-escalate-sol.exit")" 2
+      return
+    fi
     assert_exit "$variant: exact retry reaches the original adapter after successor selection changes" 2 \
       "$launcher" escalate-sol "$S" 1x "$prompt"
     assert_eq "$variant: exact retry calls the adapter once more" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" "$((first_calls + 1))"
@@ -788,7 +811,7 @@ PYTHON
 
 test_seat_exact_repair_retry_uses_the_prepared_executor() {
   local variant
-  for variant in ordinary terminal-intent zero-tool; do
+  for variant in ordinary terminal-intent zero-tool stale-reservation; do
     seat_exact_repair_retry_case "$variant"
   done
 }
