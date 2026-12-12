@@ -688,13 +688,16 @@ PY
     >/dev/null 2>&1
 }
 
-test_seat_exact_repair_retry_uses_the_prepared_executor() {
+seat_exact_repair_retry_case() {
   (
+    local variant=$1
     seat_env
-    export REVIEW_COUNCIL_HOST=codex CODEX_HOME="$T/retry-codex-home" SHIM_MODE=exitcode
-    export SHIM_CALLS_FILE="$T/repair-calls" SHIM_ARGS_FILE="$T/repair-args"
+    export REVIEW_COUNCIL_HOST=codex CODEX_HOME="$T/$variant-codex-home" SHIM_MODE=exitcode
+    export SHIM_CALLS_FILE="$T/$variant-calls" SHIM_ARGS_FILE="$T/$variant-args"
     unset REV_CODEX_EFFORT
-    local R="$T/retry-root" S="$T/retry-session" bundle manifest prompt
+    local R="$T/$variant-root" S="$T/$variant-session" bundle manifest prompt
+    local launcher="$SCRIPTS/rev-seat.sh" first_calls=1 first_receipt="1 [2] None"
+    local -a first_env=(env)
     mkdir -p "$CODEX_HOME"; : > "$SHIM_CALLS_FILE"
     seat_codex_prepared_session "$R" "$S" || { fail "prepared parent session"; return; }
     bundle=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assignments"]["codex-luna"]["bundle"])' \
@@ -709,31 +712,68 @@ JSON
     "$SCRIPTS/rev-prompt.sh" "$S" 1x escalate-sol "$bundle" retry-fixture \
       --phase verification --evidence "$manifest" >/dev/null || { fail "rendered repair prompt"; return; }
     prompt="$S/r1x-escalate-sol.prompt.md"
-    assert_exit "first prepared repair reaches the provider and records its failure" 2 \
-      "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt"
-    assert_eq "first provider call count" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
+    if [ "$variant" = terminal-intent ]; then
+      local shim="$T/$variant-bin"
+      mkdir "$shim"
+      cat > "$shim/python3" <<'BASH'
+#!/bin/bash
+if [ "$1" = "$ATTEMPT_HELPER" ] && [ "$2" = record ]; then exit 1; fi
+exec "$REAL_PYTHON" "$@"
+BASH
+      chmod +x "$shim/python3"
+      first_env+=("REAL_PYTHON=$(command -v python3)" "PATH=$shim:$PATH"
+        "ATTEMPT_HELPER=$SCRIPTS/lib/rev-attempt.py")
+      first_receipt="1 [] 2"
+    elif [ "$variant" = zero-tool ]; then
+      local copy="$T/$variant-plugin"
+      copy_writable_tree "$SK" "$copy"
+      launcher="$copy/scripts/rev-seat.sh"
+      cat > "$copy/scripts/seats.d/codex.sh" <<'BASH'
+#!/bin/bash
+printf 'adapter\n' >> "$SHIM_CALLS_FILE"
+[ "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" = 1 ]
+BASH
+      first_calls=2
+      first_receipt="2 [2] None"
+    fi
+    assert_exit "$variant: first wrapper reaches the adapter and records exit 2" 2 \
+      "${first_env[@]}" "$launcher" escalate-sol "$S" 1x "$prompt"
+    assert_eq "$variant: initial adapter calls" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" "$first_calls"
+    assert_eq "$variant: first wrapper leaves the expected lifecycle" "$(seat_repair_attempt_state "$S")" "$first_receipt"
     mv "$S/r1x-escalate-sol.exit" "$S/first.exit" || { fail "first repair exit was published"; return; }
     cat > "$S/escalation.json" <<'JSON'
 {"version":1,"seat":"escalate-opus","family":"opus","adapter":"claude","model":"opus","effort":"high","lab":"anthropic","extra":false,"substitutes_for":"escalate-sol"}
 JSON
-    cp "$prompt" "$S/original-prompt"
-    printf '\nEvidence manifest SHA-256: %064d\n' 0 >> "$prompt"
-    "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
-    assert_eq "wrong proof spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
-    mv "$S/original-prompt" "$prompt" || return
-    cp "$manifest" "$S/original-manifest"
-    printf '\n' >> "$manifest"
-    "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
-    assert_grep "changed manifest refuses the original prompt" "$S/bad.err" 'does not match its prepared proof'
-    assert_eq "changed manifest spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
-    mv "$S/original-manifest" "$manifest" || return
-    assert_exit "exact repair retry reaches the original provider after successor selection changes" 2 \
-      "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt"
-    assert_eq "exact retry launches the provider once more" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2
-    assert_grep "exact retry keeps the prepared model" "$SHIM_ARGS_FILE" '^gpt-6\.2-sol$'
-    assert_grep "exact retry keeps the prepared effort" "$SHIM_ARGS_FILE" '^model_reasoning_effort=high$'
-    local attempts
-    attempts=$(python3 - "$S/attempts" <<'PY'
+    if [ "$variant" = ordinary ]; then
+      cp "$prompt" "$S/original-prompt"
+      printf '\nEvidence manifest SHA-256: %064d\n' 0 >> "$prompt"
+      "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
+      assert_eq "wrong proof spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
+      mv "$S/original-prompt" "$prompt" || return
+      cp "$manifest" "$S/original-manifest"
+      printf '\n' >> "$manifest"
+      "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
+      assert_grep "changed manifest refuses the original prompt" "$S/bad.err" 'does not match its prepared proof'
+      assert_eq "changed manifest spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
+      mv "$S/original-manifest" "$manifest" || return
+    fi
+    assert_exit "$variant: exact retry reaches the original adapter after successor selection changes" 2 \
+      "$launcher" escalate-sol "$S" 1x "$prompt"
+    assert_eq "$variant: exact retry calls the adapter once more" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" "$((first_calls + 1))"
+    assert_eq "$variant: the lifecycle records both completed wrappers" "$(seat_repair_attempt_state "$S")" "$((first_calls + 1)) [2, 2] None"
+    if [ "$variant" = ordinary ]; then
+      assert_grep "exact retry keeps the prepared model" "$SHIM_ARGS_FILE" '^gpt-6\.2-sol$'
+      assert_grep "exact retry keeps the prepared effort" "$SHIM_ARGS_FILE" '^model_reasoning_effort=high$'
+      assert_exit "a terminal pair of wrapper failures cannot retry a third time" 1 \
+        "$launcher" escalate-sol "$S" 1x "$prompt"
+      assert_eq "a terminal pair spends no third call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2
+      assert_eq "a terminal pair leaves the same record" "$(seat_repair_attempt_state "$S")" '2 [2, 2] None'
+    fi
+  )
+}
+
+seat_repair_attempt_state() {
+  python3 - "$1/attempts" <<'PYTHON'
 import json
 import sys
 from pathlib import Path
@@ -741,11 +781,16 @@ from pathlib import Path
 for path in sorted(Path(sys.argv[1]).glob('*.json')):
     record = json.loads(path.read_text())
     if record.get('seat') == 'escalate-sol':
-        print(record['launches'])
-PY
-)
-    assert_eq "the same launch receipt records the two completed calls" "$attempts" '[2, 2]'
-  )
+        print(record['calls'], record.get('launches', []),
+              record.get('terminal_intent', {}).get('exit'))
+PYTHON
+}
+
+test_seat_exact_repair_retry_uses_the_prepared_executor() {
+  local variant
+  for variant in ordinary terminal-intent zero-tool; do
+    seat_exact_repair_retry_case "$variant"
+  done
 }
 
 # Prints the first segment stage's number, its last read, and the post-index target read.
