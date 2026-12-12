@@ -1,0 +1,22 @@
+name: Prepared exact-file guidance
+on:
+  push:
+    branches: [ci/council-stage-file-grants-red-20261212]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bdb4d714f4336408617e86618888f1da982a0169
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "bdb4d714f4336408617e86618888f1da982a0169"
+      - name: Check first and repair proof prompts
+        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_a_stage_with_no_reads_is_repaired_one_read_per_turn -v
+      - name: Check exact-file grants and scratch exclusions
+        if: always()
+        run: python3 -m unittest discover -s tests -p test_codex_stage_repair.py -k test_prepared_proof_scope_excludes_darwin_scratch -k test_a_plan_seat_first_call_outside_the_contract_is_refused -v
