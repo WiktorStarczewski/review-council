@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.4
+
+- Explain the exact-file grants on Codex prepared evidence turns so reviewers attempt the listed reads even when their parent directory is denied.
+
 ## 0.11.3
 
 - Repeat shell quoting guidance in each Codex investigation turn to help prevent rejected reads.
