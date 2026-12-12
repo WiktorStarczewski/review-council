@@ -1,0 +1,22 @@
+name: Prepared proof completion reminders
+on:
+  push:
+    branches: [ci/council-proof-completion-red-20261212]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2c5cdbef41abcd833b9faeb2c35669224e600728
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "2c5cdbef41abcd833b9faeb2c35669224e600728"
+      - name: Check prepared opening, resumed, and exhausted prompts
+        run: bash plugins/review-council/tests/run-tests.sh seat_codex_stages_prepared_evidence
+      - name: Check unprepared review does not claim completion
+        if: always()
+        run: bash plugins/review-council/tests/run-tests.sh seat_codex_resumes_unprepared_reviews
