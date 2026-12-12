@@ -144,7 +144,8 @@ def turn_command_rule():
     return ('Use shell commands only for read-only evidence inspection. Do not execute tests, builds, linters, or type checks;'
             ' use existing CI evidence and inspect source and tests directly. Report runtime claims without observed evidence'
             ' as unverified. Do not use package managers or interpreters. Keep the space in every result limiter, as in'
-            ' `| head -80`.')
+            ' `| head -80`. Use a fixed string without embedded quotes and close each quoted path.'
+            " For example, use `rg -n -F 'blocked' 'src/file.ts' | head -80`.")
 
 
 def audited_success(event, audit):
