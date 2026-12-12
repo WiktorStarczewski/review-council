@@ -688,6 +688,56 @@ PY
     >/dev/null 2>&1
 }
 
+test_seat_exact_repair_retry_uses_the_prepared_executor() {
+  (
+    seat_env
+    export REVIEW_COUNCIL_HOST=codex CODEX_HOME="$T/retry-codex-home" SHIM_MODE=exitcode
+    export SHIM_CALLS_FILE="$T/repair-calls" SHIM_ARGS_FILE="$T/repair-args"
+    unset REV_CODEX_EFFORT
+    local R="$T/retry-root" S="$T/retry-session" bundle manifest prompt
+    mkdir -p "$CODEX_HOME"; : > "$SHIM_CALLS_FILE"
+    seat_codex_prepared_session "$R" "$S" || { fail "prepared parent session"; return; }
+    bundle=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assignments"]["codex-luna"]["bundle"])' +      "$S/r1-evidence.manifest.json") || return
+    printf '{}\n' > "$S/r1-codex-luna.audit-invalid.json"
+    cat > "$S/escalation.json" <<'JSON'
+{"version":1,"seat":"escalate-sol","family":"sol","adapter":"codex","model":"gpt-6.2-sol","effort":"high","lab":"openai","extra":false,"substitutes_for":"codex-luna"}
+JSON
+    manifest=$(python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1x --phase repair +      --assignment "escalate-sol=$bundle" --parent-assignment 1:codex-luna) +      || { fail "prepared repair session"; return; }
+    "$SCRIPTS/rev-prompt.sh" "$S" 1x escalate-sol "$bundle" retry-fixture +      --phase verification --evidence "$manifest" >/dev/null || { fail "rendered repair prompt"; return; }
+    prompt="$S/r1x-escalate-sol.prompt.md"
+    assert_exit "first prepared repair reaches the provider and records its failure" 2 \
+      "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt"
+    assert_eq "first provider call count" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
+    mv "$S/r1x-escalate-sol.exit" "$S/first.exit" || { fail "first repair exit was published"; return; }
+    cat > "$S/escalation.json" <<'JSON'
+{"version":1,"seat":"escalate-opus","family":"opus","adapter":"claude","model":"opus","effort":"high","lab":"anthropic","extra":false,"substitutes_for":"escalate-sol"}
+JSON
+    cp "$prompt" "$S/original-prompt"
+    printf '\nEvidence manifest SHA-256: %064d\n' 0 >> "$prompt"
+    "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt" > "$S/bad.out" 2> "$S/bad.err"
+    assert_eq "wrong proof spends no additional provider call" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 1
+    mv "$S/original-prompt" "$prompt" || return
+    assert_exit "exact repair retry reaches the original provider after successor selection changes" 2 \
+      "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt"
+    assert_eq "exact retry launches the provider once more" "$(wc -l < "$SHIM_CALLS_FILE" | tr -d ' ')" 2
+    assert_grep "exact retry keeps the prepared model" "$SHIM_ARGS_FILE" '^gpt-6\.2-sol$'
+    assert_grep "exact retry keeps the prepared effort" "$SHIM_ARGS_FILE" '^model_reasoning_effort=high$'
+    local attempts
+    attempts=$(python3 - "$S/attempts" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+for path in sorted(Path(sys.argv[1]).glob('*.json')):
+    record = json.loads(path.read_text())
+    if record.get('seat') == 'escalate-sol':
+        print(record['launches'])
+PY
+)
+    assert_eq "the same launch receipt records the two completed calls" "$attempts" '[2, 2]'
+  )
+}
+
 # Prints the first segment stage's number, its last read, and the post-index target read.
 seat_codex_segment_stage() {
   python3 - "$SCRIPTS/lib/codex-proof-stages.py" "$1" "$2" <<'PY'
