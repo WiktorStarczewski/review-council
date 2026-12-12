@@ -697,13 +697,17 @@ test_seat_exact_repair_retry_uses_the_prepared_executor() {
     local R="$T/retry-root" S="$T/retry-session" bundle manifest prompt
     mkdir -p "$CODEX_HOME"; : > "$SHIM_CALLS_FILE"
     seat_codex_prepared_session "$R" "$S" || { fail "prepared parent session"; return; }
-    bundle=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assignments"]["codex-luna"]["bundle"])' +      "$S/r1-evidence.manifest.json") || return
+    bundle=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assignments"]["codex-luna"]["bundle"])' \
+      "$S/r1-evidence.manifest.json") || return
     printf '{}\n' > "$S/r1-codex-luna.audit-invalid.json"
     cat > "$S/escalation.json" <<'JSON'
 {"version":1,"seat":"escalate-sol","family":"sol","adapter":"codex","model":"gpt-6.2-sol","effort":"high","lab":"openai","extra":false,"substitutes_for":"codex-luna"}
 JSON
-    manifest=$(python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1x --phase repair +      --assignment "escalate-sol=$bundle" --parent-assignment 1:codex-luna) +      || { fail "prepared repair session"; return; }
-    "$SCRIPTS/rev-prompt.sh" "$S" 1x escalate-sol "$bundle" retry-fixture +      --phase verification --evidence "$manifest" >/dev/null || { fail "rendered repair prompt"; return; }
+    manifest=$(python3 "$SCRIPTS/rev-evidence.py" prepare "$S" 1x --phase repair \
+      --assignment "escalate-sol=$bundle" --parent-assignment 1:codex-luna) \
+      || { fail "prepared repair session"; return; }
+    "$SCRIPTS/rev-prompt.sh" "$S" 1x escalate-sol "$bundle" retry-fixture \
+      --phase verification --evidence "$manifest" >/dev/null || { fail "rendered repair prompt"; return; }
     prompt="$S/r1x-escalate-sol.prompt.md"
     assert_exit "first prepared repair reaches the provider and records its failure" 2 \
       "$SCRIPTS/rev-seat.sh" escalate-sol "$S" 1x "$prompt"
