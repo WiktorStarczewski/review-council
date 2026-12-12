@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.3
+
+- Repeat shell quoting guidance in each Codex investigation turn to help prevent rejected reads.
+
 ## 0.11.2
 
 - Bind reviewer replacements to the failed panel’s executor and read limits, and ignore context refusals from older prompts.
