@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.6
+
+- Repeat verified prepared evidence completion on resumed Codex investigation turns, including when the read budget runs out.
+
 ## 0.11.5
 
 - Retry a failed prepared replacement with its original model, effort, and evidence after successor selection changes.
