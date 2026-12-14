@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.7
+
+- Guide Antigravity (`agy`) reviewers to inspect source and existing CI evidence without running package-manager or test commands, and to start required targets at bounded `sed -n` windows without widening into truncated `run_command` output.
+- Accept complete phase-2-bounded cross-range segment reads in `review-read-audit.py` as an `evidence-read-order` advisory rather than a fatal failure when each range stays in order, contiguous, and ahead of post-segment reads.
+- Resume an `agy` seat once via `agy --resume` with filtered replayed steps when a run finishes with only recoverable unread evidence gaps, clearing stale Turn-1 output before Turn 2 starts.
+
 ## 0.11.6
 
 - Repeat verified prepared evidence completion on resumed Codex investigation turns, including when the read budget runs out.

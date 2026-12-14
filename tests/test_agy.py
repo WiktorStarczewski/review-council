@@ -95,7 +95,7 @@ class AgyHostTests(unittest.TestCase):
         if shutil.which('agy'):
             proc = subprocess.run(
                 ['agy', 'plugin', 'validate', '--strict', str(dest)],
-                capture_output=True, text=True, check=False,
+                env=self.clean_env, capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
@@ -1414,17 +1414,25 @@ class AgyHostTests(unittest.TestCase):
         self.assertIn('under 400 characters', agy_prompt)
         self.assertIn('512 characters', agy_prompt)
         self.assertIn('> /dev/null', agy_prompt)
+        self.assertIn('output was truncated due to being too long', agy_prompt)
+        self.assertIn('Use existing CI evidence for runtime checks', agy_prompt)
+        self.assertIn('pnpm --filter', agy_prompt)
         self.assertIn('node --test', agy_prompt)
         self.assertIn('yarn --cwd', agy_prompt)
         self.assertIn('yarn jest', agy_prompt)
+        self.assertNotIn('Test runners on existing files', agy_prompt)
         self.assertNotIn('at most 240 lines.', agy_prompt)
         self.assertIn('END - START + 1 <= 240', claude_prompt)
         self.assertNotIn('under 400 characters', claude_prompt)
         self.assertNotIn('512 characters', claude_prompt)
         self.assertNotIn('> /dev/null', claude_prompt)
+        self.assertNotIn('pnpm --filter', claude_prompt)
         self.assertNotIn('node --test', claude_prompt)
         self.assertNotIn('yarn --cwd', claude_prompt)
         self.assertNotIn('yarn jest', claude_prompt)
+        self.assertIn('Required post-index original-source target: ', agy_prompt)
+        self.assertIn('For agy: run `sed -n ', agy_prompt)
+        self.assertIn('without widening the line window', agy_prompt)
 
     def test_agy_evidence_read_line_limit_caps_mandatory_windows_and_triggers_plan_promotion(self):
         ev = load('rev_evidence_agy_lines', SCRIPTS / 'rev-evidence.py')
@@ -1615,6 +1623,7 @@ class AgyHostTests(unittest.TestCase):
                 cmd = item
                 proc = subprocess.run(
                     cmd, shell=True, cwd=repo,
+                    stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     check=False,
                 )
@@ -1821,6 +1830,682 @@ class AgyHostTests(unittest.TestCase):
                                   (tag, doc))
             finally:
                 link_path.unlink()
+
+    def _prepare_multi_range_agy_fixture(self, name):
+        repo = self.root / f'{name}-repo'
+        session = self.root / f'{name}-session'
+        session.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(repo)
+        (repo / 'src').mkdir()
+
+        fn_alpha = ['def alpha():'] + [
+            f'    _a{i:02d} = "{"a" * 190}"' for i in range(52)
+        ] + ['    return "old"']
+        (repo / 'src/alpha.py').write_text('\n'.join(fn_alpha) + '\n', encoding='utf-8')
+        fn_beta = ['def beta():'] + [
+            f'    _b{i:02d} = "{"b" * 190}"' for i in range(52)
+        ] + ['    return "old"']
+        (repo / 'src/beta.py').write_text('\n'.join(fn_beta) + '\n', encoding='utf-8')
+        for i in range(6):
+            pad = 'c' * 1900
+            (repo / f'src/caller{i}.py').write_text(
+                f'from src.alpha import alpha\nfrom src.beta import beta\n'
+                f'def caller{i}():\n    _pad = "{pad}"\n    return alpha() + beta()\n',
+                encoding='utf-8',
+            )
+        subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+        base = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+        fn_alpha[-1] = '    return "new"'
+        fn_beta[-1] = '    return "new"'
+        (repo / 'src/alpha.py').write_text('\n'.join(fn_alpha) + '\n', encoding='utf-8')
+        (repo / 'src/beta.py').write_text('\n'.join(fn_beta) + '\n', encoding='utf-8')
+        (session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(base)}\n'
+            f'REV_ROOT={shlex.quote(str(repo))}\n'
+            'REV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        (session / 'files.txt').write_text('src/alpha.py\nsrc/beta.py\n', encoding='utf-8')
+        (session / 'untracked.txt').write_text('', encoding='utf-8')
+        seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        (session / 'roster.json').write_text(json.dumps({'seats': seats}), encoding='utf-8')
+        env = dict(self.clean_env, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1')
+        subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare',
+             str(session), '1', '--phase', 'discovery', '--full-seat', 'agy-1'],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        ev = load('rev_evidence_multi_range', SCRIPTS / 'rev-evidence.py')
+        mpath = session / 'r1-evidence.manifest.json'
+        manifest = ev.expand_manifest(json.loads(mpath.read_text(encoding='utf-8')))
+        res = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check cross-range segments',
+             '--evidence', str(mpath)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_path = Path(res.stdout.strip())
+        return repo, session, manifest, prompt_path, env
+
+    def test_agy_cross_range_segment_transposition_valid_while_unsafe_reorders_stay_fatal(self):
+        repo, session, manifest, prompt_path, _env = self._prepare_multi_range_agy_fixture(
+            'multi-range',
+        )
+        ctx = manifest['source_context']['seats']['agy-1']
+        ranges = [row for row in ctx['required_source_ranges'] if row['segments']]
+        self.assertGreaterEqual(len(ranges), 2)
+        self.assertGreaterEqual(len(ranges[0]['segments']), 2)
+
+        pre_cmds, idx_cmds, post_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        range_cmds = [
+            [f'cat -- {shlex.quote(str(session / seg["artifact"]))}' for seg in row['segments']]
+            for row in ranges
+        ]
+        all_seg_cmds = [cmd for cmds in range_cmds for cmd in cmds]
+        prefix_cmds = pre_cmds[:len(pre_cmds) - len(all_seg_cmds)]
+
+        rra = load('review_read_audit_cross_range', LIB / 'review-read-audit.py')
+        result_file = self.root / 'multi-range-result.json'
+        result_file.write_text('{"summary":"No actionable issues found.","findings":[]}\n',
+                               encoding='utf-8')
+
+        # 1) Complete phase-2-bounded cross-range transposition (range 1 before range 0).
+        transposed = range_cmds[1] + range_cmds[0] + [c for grp in range_cmds[2:] for c in grp]
+        doc, codes = self._audit_fake_agy_stream(
+            rra, 'cross-transposed', repo, session, prompt_path, 'agy-1', result_file,
+            prefix_cmds + transposed + idx_cmds + post_cmds,
+        )
+        self.assertEqual(doc['status'], 'valid', doc)
+        self.assertEqual(doc['violations'], [], doc)
+        self.assertEqual(codes, {'evidence-read-order'})
+        self.assertEqual(doc['required_source_ranges_covered'], len(ranges))
+
+        # 2) Within-range reordering remains fatal.
+        within = list(range_cmds[0])[::-1] + [c for grp in range_cmds[1:] for c in grp]
+        doc_w, _ = self._audit_fake_agy_stream(
+            rra, 'cross-within', repo, session, prompt_path, 'agy-1', result_file,
+            prefix_cmds + within + idx_cmds + post_cmds,
+        )
+        self.assertEqual(doc_w['status'], 'invalid', doc_w)
+        self.assertIn('reordered-required-source-segments', {r['code'] for r in doc_w['violations']})
+
+        # 3) Interleaving segments from two ranges remains fatal.
+        interleaved = [range_cmds[0][0], range_cmds[1][0]] + range_cmds[0][1:] + range_cmds[1][1:] + [
+            c for grp in range_cmds[2:] for c in grp
+        ]
+        doc_i, _ = self._audit_fake_agy_stream(
+            rra, 'cross-interleaved', repo, session, prompt_path, 'agy-1', result_file,
+            prefix_cmds + interleaved + idx_cmds + post_cmds,
+        )
+        self.assertEqual(doc_i['status'], 'invalid', doc_i)
+        self.assertIn('reordered-required-source-segments', {r['code'] for r in doc_i['violations']})
+
+        # 4) Incomplete cross-range transposition (range 1 before partial range 0) remains fatal.
+        incomplete = range_cmds[1] + range_cmds[0][:-1] + [
+            c for grp in range_cmds[2:] for c in grp
+        ]
+        doc_m, _ = self._audit_fake_agy_stream(
+            rra, 'cross-incomplete', repo, session, prompt_path, 'agy-1', result_file,
+            prefix_cmds + incomplete + idx_cmds + post_cmds,
+        )
+        self.assertEqual(doc_m['status'], 'invalid', doc_m)
+        m_codes = {r['code'] for r in doc_m['violations']}
+        self.assertIn('missing-required-source-segment', m_codes)
+        self.assertIn('reordered-required-source-segments', m_codes)
+
+        # 5) Reading a transposed segment after evidence.md crosses phase barrier and remains fatal.
+        post_idx = range_cmds[1] + idx_cmds + range_cmds[0] + [
+            c for grp in range_cmds[2:] for c in grp
+        ]
+        doc_p, _ = self._audit_fake_agy_stream(
+            rra, 'cross-post-index', repo, session, prompt_path, 'agy-1', result_file,
+            prefix_cmds + post_idx + post_cmds,
+        )
+        self.assertEqual(doc_p['status'], 'invalid', doc_p)
+        self.assertIn('reordered-required-source-segments', {r['code'] for r in doc_p['violations']})
+
+    def _write_resumable_fake_agy(self, name, repo, t1_cmds, t2_cmds_fn=None, *,
+                                  conv_id='conv-test-1', t1_truncate_cmd=None,
+                                  t1_summary='No actionable issues found.',
+                                  t2_structured_output=None,
+                                  t2_raw_override=None,
+                                  t2_exit_code=0,
+                                  echo_prior_steps=False, bad_exit_cmds=()):
+        """Build a stateful fake agy CLI supporting Turn 1 and --resume Turn 2."""
+        bindir = self.root / f'{name}-bin'
+        bindir.mkdir(exist_ok=True)
+        invocations = self.root / f'{name}-calls.json'
+        invocations.write_text('[]', encoding='utf-8')
+        if bad_exit_cmds:
+            # Build events for failing/non-zero commands directly without running them cleanly.
+            t1_events = self._build_agy_events_with_failures(
+                repo, [(cmd, 1, 'Command blocked\n') if cmd in bad_exit_cmds else cmd for cmd in t1_cmds],
+            )
+        else:
+            t1_events = self._build_fake_agy_events(repo, t1_cmds)
+        for ev in t1_events:
+            if ev.get('event') == 'step_update':
+                ev['step_update']['conversation_id'] = conv_id
+            elif ev.get('event') == 'result':
+                ev['result']['conversation_id'] = conv_id
+                ev['result']['structured_output'] = {'summary': t1_summary, 'findings': []}
+        if t1_truncate_cmd is not None:
+            for ev in t1_events:
+                if ev.get('event') == 'step_update':
+                    su = ev['step_update']
+                    ti = su.get('tool_info') or {}
+                    cmd = (ti.get('parameters') or {}).get('CommandLine')
+                    if su.get('state') == 'DONE' and cmd == t1_truncate_cmd:
+                        ti['output'] = "The tool's output was truncated due to being too long.\nPreview..."
+        t1_max = max(
+            (ev['step_update']['step_index'] for ev in t1_events if ev.get('event') == 'step_update'),
+            default=0,
+        )
+        t1_file = self.root / f'{name}-t1.jsonl'
+        t1_file.write_text('\n'.join(json.dumps(e) for e in t1_events) + '\n', encoding='utf-8')
+
+        t2_file = self.root / f'{name}-t2.jsonl'
+        if t2_raw_override is not None:
+            t2_file.write_text(t2_raw_override, encoding='utf-8')
+        elif t2_cmds_fn is not None:
+            t2_cmds = t2_cmds_fn()
+            raw_t2 = self._build_fake_agy_events(repo, t2_cmds)
+            offset_t2 = []
+            if echo_prior_steps:
+                offset_t2.append({'event': 'step_update', 'step_update': {
+                    'step_type': 'thought', 'step_index': 0, 'state': 'DONE',
+                    'conversation_id': conv_id,
+                }})
+                offset_t2.extend(ev for ev in t1_events if ev.get('event') == 'step_update')
+            for ev in raw_t2:
+                if ev.get('event') == 'init':
+                    offset_t2.append(ev)
+                elif ev.get('event') == 'step_update':
+                    su = dict(ev['step_update'])
+                    su['conversation_id'] = conv_id
+                    su['step_index'] = su['step_index'] + t1_max
+                    offset_t2.append({'event': 'step_update', 'step_update': su})
+                elif ev.get('event') == 'result':
+                    res = dict(ev['result'])
+                    res['conversation_id'] = conv_id
+                    res['num_turns'] = 2
+                    if t2_structured_output is not None:
+                        res['structured_output'] = t2_structured_output
+                    offset_t2.append({'event': 'result', 'result': res})
+            t2_file.write_text('\n'.join(json.dumps(e) for e in offset_t2) + '\n', encoding='utf-8')
+
+        fake_agy = bindir / 'agy'
+        fake_agy.write_text(
+            f'''#!{sys.executable}
+import json, sys
+from pathlib import Path
+
+inv_path = Path({str(invocations)!r})
+calls = json.loads(inv_path.read_text(encoding='utf-8'))
+stdin_raw = sys.stdin.read().strip()
+msg = json.loads(stdin_raw)['message']['content'] if stdin_raw else ''
+calls.append({{'argv': sys.argv[1:], 'prompt': msg}})
+inv_path.write_text(json.dumps(calls), encoding='utf-8')
+if '--resume' in sys.argv:
+    sys.stdout.write(Path({str(t2_file)!r}).read_text(encoding='utf-8'))
+    sys.exit({t2_exit_code!r})
+else:
+    sys.stdout.write(Path({str(t1_file)!r}).read_text(encoding='utf-8'))
+''',
+            encoding='utf-8',
+        )
+        fake_agy.chmod(0o755)
+        return bindir, invocations
+
+    def test_agy_seat_resumes_once_on_truncated_source_target_and_filters_replayed_steps(self):
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
+            'resume-trunc', agy_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+        )
+        prompt_out = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check truncated target recovery',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_path = Path(prompt_out.stdout.strip())
+        prompt_text = prompt_path.read_text(encoding='utf-8')
+        m = re.search(
+            r'^Required post-index original-source target: (.+):([1-9][0-9]*)-([1-9][0-9]*) ',
+            prompt_text, re.M,
+        )
+        self.assertIsNotNone(m, prompt_text[:2000])
+        t_path, t_start, t_end = m.group(1), int(m.group(2)), int(m.group(3))
+        self.assertIn(
+            f"For agy: run `sed -n '{t_start},{t_end}p' {shlex.quote(t_path)}` first without widening",
+            prompt_text,
+        )
+
+        # Also add a pinned dependency root (REV_DEPS_DIR) and read from it in Turn 1 so we verify
+        # --deps is forwarded into agy-gap-check.
+        deps_dir = self.root / 'deps'
+        (deps_dir / 'sample-crate').mkdir(parents=True)
+        (deps_dir / 'sample-crate/lib.rs').write_text('pub fn dep_ok() -> bool { true }\n', encoding='utf-8')
+
+        pre_cmds, idx_cmds, _target_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        widened_cmd = f"sed -n '1,35p' {shlex.quote(t_path)}"
+        dep_cmd = f"sed -n '1,5p' {shlex.quote(str(deps_dir / 'sample-crate/lib.rs'))}"
+        exact_target_cmd = f"sed -n '{t_start},{t_end}p' {shlex.quote(t_path)}"
+
+        t2_output = {'summary': 'Turn 2 verified summary.', 'findings': []}
+        bindir, invocations = self._write_resumable_fake_agy(
+            'trunc', repo,
+            t1_cmds=pre_cmds + idx_cmds + [widened_cmd, dep_cmd],
+            t2_cmds_fn=lambda: [exact_target_cmd],
+            conv_id='conv-trunc-1',
+            t1_truncate_cmd=widened_cmd,
+            t2_structured_output=t2_output,
+            echo_prior_steps=True,
+        )
+        seat_env = dict(
+            env,
+            PATH=str(bindir) + os.pathsep + os.environ.get('PATH', ''),
+            REVIEW_COUNCIL_HOST='agy',
+            REV_DEPS_DIR=str(deps_dir),
+            TMPDIR='../../nonexistent-relative-tmp',
+        )
+        run = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '1', str(prompt_path)],
+            cwd=repo, env=seat_env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr + (session / 'r1-agy-1.log').read_text())
+        calls = json.loads(invocations.read_text(encoding='utf-8'))
+        self.assertEqual(len(calls), 2)
+        self.assertIn('--resume', calls[1]['argv'])
+        self.assertEqual(calls[1]['argv'][calls[1]['argv'].index('--resume') + 1], 'conv-trunc-1')
+        self.assertIn(f"sed -n '{t_start},{t_end}p' {shlex.quote(t_path)}", calls[1]['prompt'])
+        self.assertIn('truncated due to being too long', calls[1]['prompt'])
+
+        out_doc = json.loads((session / 'r1-agy-1.json').read_text(encoding='utf-8'))
+        self.assertEqual(out_doc, t2_output)
+
+        # Verify replayed step_updates (including step_index=0 non-tool step) were stripped from RAW.
+        stream_events = [
+            json.loads(line)
+            for line in (session / 'r1-agy-1.stream.ndjson').read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+        done_pairs = [
+            (ev['step_update'].get('step_index'), ev['step_update'].get('state'),
+             ev['step_update'].get('step_type'))
+            for ev in stream_events
+            if ev.get('event') == 'step_update'
+        ]
+        self.assertEqual(len(done_pairs), len(set(done_pairs)), done_pairs)
+        self.assertNotIn((0, 'DONE', 'thought'), done_pairs)
+
+        audit = json.loads((session / 'r1-agy-1.read-audit.json').read_text(encoding='utf-8'))
+        self.assertEqual(audit['status'], 'valid', audit)
+        self.assertEqual(audit['violations'], [], audit)
+        self.assertIn('resuming conversation conv-trunc-1', (session / 'r1-agy-1.log').read_text())
+
+    def test_agy_seat_clears_stale_output_when_turn2_fails_or_leaves_gaps(self):
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
+            'resume-stale', agy_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+        )
+        prompt_out = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check turn2 failures',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_path = Path(prompt_out.stdout.strip())
+        pre_cmds, idx_cmds, _target_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+
+        # 1) Turn 2 exits 0 with non-SUCCESS result (no $TURN2_OUT): Turn 1 $OUT must be cleared
+        # and rev-seat must exit 2 instead of auditing stale Turn-1 findings.
+        err_stream = (
+            json.dumps({'event': 'init', 'init': {'model': 'gemini-4-hydrogen-xhigh'}}) + '\n'
+            + json.dumps({'event': 'result', 'result': {
+                'conversation_id': 'conv-stale-0', 'status': 'ERROR',
+                'is_error': True, 'num_turns': 2,
+            }}) + '\n'
+        )
+        bindir_err, inv_err = self._write_resumable_fake_agy(
+            'stale-rc0', repo,
+            t1_cmds=pre_cmds + idx_cmds,
+            conv_id='conv-stale-0',
+            t2_raw_override=err_stream,
+            t2_exit_code=0,
+        )
+        run_err = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '1', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_err) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_err.returncode, 2, run_err.stdout + run_err.stderr)
+        self.assertEqual(len(json.loads(inv_err.read_text(encoding='utf-8'))), 2)
+        self.assertFalse((session / 'r1-agy-1.json').exists())
+
+        # 2) Turn 2 exits 1 without output: cleared $OUT yields exit 2 (missing output), not 1.
+        bindir_rc1, inv_rc1 = self._write_resumable_fake_agy(
+            'stale-rc1', repo,
+            t1_cmds=pre_cmds + idx_cmds,
+            conv_id='conv-stale-1',
+            t2_raw_override='',
+            t2_exit_code=1,
+        )
+        run_rc1 = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '2', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_rc1) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_rc1.returncode, 2, run_rc1.stdout + run_rc1.stderr)
+        self.assertEqual(len(json.loads(inv_rc1.read_text(encoding='utf-8'))), 2)
+        self.assertFalse((session / 'r2-agy-1.json').exists())
+
+        # 3) Turn 2 succeeds cleanly but still leaves required target unread: at most one resume.
+        bindir_gap, inv_gap = self._write_resumable_fake_agy(
+            'still-gap', repo,
+            t1_cmds=pre_cmds + idx_cmds,
+            t2_cmds_fn=lambda: [],
+            conv_id='conv-gap-1',
+        )
+        run_gap = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '3', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_gap) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_gap.returncode, 2, run_gap.stdout + run_gap.stderr)
+        self.assertEqual(len(json.loads(inv_gap.read_text(encoding='utf-8'))), 2)
+
+        # 4) Missing a non-tail segment (recoverable=False) skips resume cleanly.
+        seg_cmds = [c for c in pre_cmds if '-source-segment-' in c]
+        self.assertGreaterEqual(len(seg_cmds), 2)
+        non_seg_pre = [c for c in pre_cmds if '-source-segment-' not in c]
+        non_tail_pre = non_seg_pre + seg_cmds[1:]
+        bindir_nontail, inv_nontail = self._write_resumable_fake_agy(
+            'nontail', repo,
+            t1_cmds=non_tail_pre + idx_cmds,
+            conv_id='conv-nontail-1',
+        )
+        run_nontail = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '4', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_nontail) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_nontail.returncode, 2, run_nontail.stdout + run_nontail.stderr)
+        self.assertEqual(len(json.loads(inv_nontail.read_text(encoding='utf-8'))), 1)
+
+    def test_agy_cross_range_transposition_recovers_truncated_target_and_post_expansion_index(self):
+        repo, session, manifest, prompt_path, env = self._prepare_multi_range_agy_fixture(
+            'multi-resume',
+        )
+        ctx = manifest['source_context']['seats']['agy-1']
+        ranges = [row for row in ctx['required_source_ranges'] if row['segments']]
+        self.assertGreaterEqual(len(ranges), 2)
+        pre_cmds, idx_cmds, target_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        range_cmds = [
+            [f'cat -- {shlex.quote(str(session / seg["artifact"]))}' for seg in row['segments']]
+            for row in ranges
+        ]
+        all_seg_cmds = [cmd for cmds in range_cmds for cmd in cmds]
+        prefix_cmds = pre_cmds[:len(pre_cmds) - len(all_seg_cmds)]
+        transposed = range_cmds[1] + range_cmds[0] + [c for grp in range_cmds[2:] for c in grp]
+
+        prompt_text = prompt_path.read_text(encoding='utf-8')
+        m = re.search(
+            r'^Required post-index original-source target: (.+):([1-9][0-9]*)-([1-9][0-9]*) ',
+            prompt_text, re.M,
+        )
+        self.assertIsNotNone(m, prompt_text[:2000])
+        t_path, t_start, t_end = m.group(1), int(m.group(2)), int(m.group(3))
+        widened_cmd = f"sed -n '1,35p' {shlex.quote(t_path)}"
+        exact_target_cmd = f"sed -n '{t_start},{t_end}p' {shlex.quote(t_path)}"
+
+        # 1) Transposed phase-2 segments + truncated post-index target recovers via --resume.
+        bindir_a, inv_a = self._write_resumable_fake_agy(
+            'multi-trunc', repo,
+            t1_cmds=prefix_cmds + transposed + idx_cmds + [widened_cmd],
+            t2_cmds_fn=lambda: [exact_target_cmd],
+            conv_id='conv-multi-trunc',
+            t1_truncate_cmd=widened_cmd,
+        )
+        run_a = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '1', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_a) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_a.returncode, 0, run_a.stdout + run_a.stderr)
+        self.assertEqual(len(json.loads(inv_a.read_text(encoding='utf-8'))), 2)
+        audit_a = json.loads((session / 'r1-agy-1.read-audit.json').read_text(encoding='utf-8'))
+        self.assertEqual(audit_a['status'], 'valid', audit_a)
+        self.assertEqual({row['code'] for row in audit_a['advisories']}, {'evidence-read-order'})
+
+        # 2) Transposed segments + Turn-1 expansion before reading evidence.md: Turn 2 reads
+        # evidence.md and the post-index target after Turn-1 expansion and still passes
+        # evidence_phase_barrier_ok.
+        expansion_cmd = "sed -n '1,5p' 'src/caller0.py'"
+        bindir_b, inv_b = self._write_resumable_fake_agy(
+            'multi-idx', repo,
+            t1_cmds=prefix_cmds + transposed + [expansion_cmd],
+            t2_cmds_fn=lambda: idx_cmds + target_cmds,
+            conv_id='conv-multi-idx',
+        )
+        run_b = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '2', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_b) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_b.returncode, 0, run_b.stdout + run_b.stderr)
+        self.assertEqual(len(json.loads(inv_b.read_text(encoding='utf-8'))), 2)
+        audit_b = json.loads((session / 'r2-agy-1.read-audit.json').read_text(encoding='utf-8'))
+        self.assertEqual(audit_b['status'], 'valid', audit_b)
+        self.assertEqual(audit_b['violations'], [], audit_b)
+        self.assertEqual({row['code'] for row in audit_b['advisories']}, {'evidence-read-order'})
+
+    def test_agy_prompt_splits_over_100_line_target_and_formats_missing_actions(self):
+        rra = load('review_read_audit_actions', LIB / 'review-read-audit.py')
+        self.assertNotIn('sed -n', rra.format_agy_missing_action('/tmp/r1-agy-1-source-packet-001.md'))
+        self.assertIn('in full', rra.format_agy_missing_action('/tmp/r1-agy-1-source-packet-001.md'))
+        self.assertNotIn('sed -n', rra.format_agy_missing_action('/tmp/r1-patch-001.diff'))
+        self.assertNotIn('sed -n', rra.format_agy_missing_action('/tmp/r1-agy-1-source-segment-001-001.md'))
+        idx_action = rra.format_agy_missing_action('/tmp/r1-evidence.md')
+        self.assertIn('sed -n', idx_action)
+        self.assertIn(
+            'consecutive `sed -n` windows (at most 100 lines',
+            rra.format_agy_missing_action(
+                'original source src/big.py lines 1-140 with a bounded Read (offset and limit)'
+            ),
+        )
+
+        # Build a repo whose unsegmented post-index target unconditionally spans >100 short lines (<8 KiB).
+        repo = self.root / 'over100-repo'
+        session = self.root / 'over100-session'
+        session.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(repo)
+        (repo / 'src').mkdir()
+        body = ['def long_short_fn():'] + [f'    x{i:03d} = "{chr(97 + (i % 26)) * 24}"' for i in range(138)] + ['    return "old"']
+        updated_body = body[:-1] + ['    return "new"']
+        for i in range(5):
+            (repo / f'src/mod_{i}.py').write_text('\n'.join(body) + '\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+        base = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        for i in range(5):
+            (repo / f'src/mod_{i}.py').write_text('\n'.join(updated_body) + '\n', encoding='utf-8')
+        (session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(base)}\nREV_ROOT={shlex.quote(str(repo))}\nREV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        files_list = ''.join(f'src/mod_{i}.py\n' for i in range(5))
+        (session / 'files.txt').write_text(files_list, encoding='utf-8')
+        (session / 'untracked.txt').write_text('', encoding='utf-8')
+        seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        (session / 'roster.json').write_text(json.dumps({'seats': seats}), encoding='utf-8')
+        env = dict(self.clean_env, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1')
+        subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare',
+             str(session), '1', '--phase', 'discovery', '--full-seat', 'agy-1'],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        ev = load('rev_evidence_over100', SCRIPTS / 'rev-evidence.py')
+        mpath = session / 'r1-evidence.manifest.json'
+        manifest = ev.expand_manifest(json.loads(mpath.read_text(encoding='utf-8')))
+        res = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check over100 target prompt',
+             '--evidence', str(mpath)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_text = Path(res.stdout.strip()).read_text(encoding='utf-8')
+        m = re.search(
+            r'^Required post-index original-source target: (.+):([1-9][0-9]*)-([1-9][0-9]*) ',
+            prompt_text, re.M,
+        )
+        self.assertIsNotNone(m, prompt_text[:2500])
+        self.assertGreater(int(m.group(3)) - int(m.group(2)) + 1, 100, m.group(0))
+        self.assertIn('consecutive `sed -n` windows of at most 100 lines', prompt_text)
+        self.assertNotIn(f"sed -n '{m.group(2)},{m.group(3)}p'", prompt_text)
+
+    def test_agy_seat_resumes_once_on_missing_tail_source_segment(self):
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
+            'resume-tail-seg', agy_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+        )
+        prompt_out = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check missing tail segment recovery',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_path = Path(prompt_out.stdout.strip())
+        pre_cmds, idx_cmds, target_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        last_seg_cmd = pre_cmds[-1]
+        self.assertIn('-source-segment-', last_seg_cmd)
+
+        bindir, invocations = self._write_resumable_fake_agy(
+            'tailseg', repo,
+            t1_cmds=pre_cmds[:-1] + idx_cmds + target_cmds,
+            t2_cmds_fn=lambda: [last_seg_cmd],
+            conv_id='conv-tail-seg',
+        )
+        seat_env = dict(
+            env,
+            PATH=str(bindir) + os.pathsep + os.environ.get('PATH', ''),
+            REVIEW_COUNCIL_HOST='agy',
+        )
+        run = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '1', str(prompt_path)],
+            cwd=repo, env=seat_env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr + (session / 'r1-agy-1.log').read_text())
+        calls = json.loads(invocations.read_text(encoding='utf-8'))
+        self.assertEqual(len(calls), 2)
+        self.assertIn('cat -- ', calls[1]['prompt'])
+        self.assertIn('-source-segment-', calls[1]['prompt'])
+
+        audit = json.loads((session / 'r1-agy-1.read-audit.json').read_text(encoding='utf-8'))
+        self.assertEqual(audit['status'], 'valid', audit)
+        self.assertEqual(audit['violations'], [], audit)
+        self.assertIn('evidence-read-order', {row['code'] for row in audit['advisories']})
+
+    def test_agy_seat_skips_resume_on_incomplete_proof_or_fatal_command(self):
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
+            'no-resume', agy_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+        )
+        prompt_out = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check skip resume rules',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_path = Path(prompt_out.stdout.strip())
+        pre_cmds, idx_cmds, _target_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+
+        # 1) INCOMPLETE PROOF result does not resume.
+        bindir_inc, inv_inc = self._write_resumable_fake_agy(
+            'noresume-inc', repo,
+            t1_cmds=pre_cmds + idx_cmds,
+            conv_id='conv-inc',
+            t1_summary='INCOMPLETE PROOF: stopped before required target.',
+        )
+        run_inc = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-1', str(session), '1', str(prompt_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_inc) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_inc.returncode, 2, run_inc.stdout + run_inc.stderr)
+        self.assertEqual(len(json.loads(inv_inc.read_text(encoding='utf-8'))), 1)
+
+        # 2) Fatal unsupported-shell-command alongside missing target does not resume.
+        prompt2_out = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-2',
+             manifest['assignments']['agy-2']['bundle'], 'check skip resume on fatal cmd',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt2_path = Path(prompt2_out.stdout.strip())
+        pre2_cmds, idx2_cmds, _ = self._build_seat_read_commands(session, manifest, 'agy-2')
+        bad_cmd = 'pnpm --filter @miden-sdk/miden-sdk test'
+        bindir_bad, inv_bad = self._write_resumable_fake_agy(
+            'noresume-bad', repo,
+            t1_cmds=pre2_cmds + idx2_cmds + [bad_cmd],
+            conv_id='conv-bad',
+            bad_exit_cmds={bad_cmd},
+        )
+        run_bad = subprocess.run(
+            [str(SCRIPTS / 'rev-seat.sh'), 'agy-2', str(session), '1', str(prompt2_path)],
+            cwd=repo,
+            env=dict(env, PATH=str(bindir_bad) + os.pathsep + os.environ.get('PATH', ''),
+                     REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(run_bad.returncode, 2, run_bad.stdout + run_bad.stderr)
+        self.assertEqual(len(json.loads(inv_bad.read_text(encoding='utf-8'))), 1)
 
 
 if __name__ == '__main__':

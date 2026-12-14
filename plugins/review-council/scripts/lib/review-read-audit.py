@@ -20,8 +20,8 @@ import time
 LIB_DIR = Path(__file__).resolve().parent
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
-from review_limits import (CODEX_READ_LINES, CODEX_SOURCE_READ_LINES, READ_LINES,
-                           repository_expansion_call_limit_for_seat)
+from review_limits import (AGY_SOURCE_READ_LINES, CODEX_READ_LINES, CODEX_SOURCE_READ_LINES,
+                           READ_LINES, repository_expansion_call_limit_for_seat)
 SEARCH_RESULTS = 80
 SEARCH_RESULT_SENTINEL = SEARCH_RESULTS + 1
 OUTPUT_BYTES = 32 * 1024
@@ -3331,6 +3331,50 @@ def evidence_order_violations(calls, outputs, patch_calls, packet_paths, segment
     return []
 
 
+def evidence_phase_barrier_ok(calls, outputs, patch_calls, packet_paths, segment_paths,
+                              evidence_index, root, session, verified_ranges):
+    """Return whether coarse phases (patch, context, segment, post-segment) never regress."""
+    packet_set = set(packet_paths)
+    segment_set = set(segment_paths)
+    previous = -1
+    for call_id, (name, data, _turn) in calls.items():
+        output = outputs.get(call_id)
+        if output is None or not output['success']:
+            continue
+        phases = []
+        if call_id in patch_calls:
+            phases.append(0)
+        for path in paths_opened_by_call(name, data, root):
+            if path in packet_set:
+                phases.append(1)
+            elif path in segment_set:
+                phases.append(2)
+            elif path == evidence_index:
+                phases.append(3)
+        if (verified_ranges.get(call_id)
+                or repository_expansion_call(name, data, root, session)):
+            phases.append(3)
+        for phase in phases:
+            if phase < previous:
+                return False
+            previous = phase
+    return True
+
+
+def required_ranges_contiguous(observed_segments):
+    """Return whether each required range's observed segments appear in one contiguous run."""
+    seen = set()
+    current = None
+    for required_index, _ in observed_segments:
+        if required_index != current:
+            if current is not None:
+                seen.add(current)
+            if required_index in seen:
+                return False
+            current = required_index
+    return True
+
+
 def turn_batch_violations(calls, call_ids, limit, code, adapter):
     turns = {}
     for call_id in call_ids:
@@ -3730,6 +3774,119 @@ def stop_hook(args):
                          sort_keys=True, separators=(',', ':')))
     else:
         READONLY_POLICY.emit_pretool_deny(reason)
+    return 0
+
+
+def agy_stream_cursor(raw_path):
+    """Extract the conversation ID and highest integer step_index from an agy NDJSON stream."""
+    conversation_id = None
+    max_step = -1
+    try:
+        with open(raw_path, encoding='utf-8') as stream:
+            for line in stream:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    event = json.loads(stripped)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                su = event.get('step_update')
+                if isinstance(su, dict):
+                    cid = su.get('conversation_id')
+                    if isinstance(cid, str) and cid:
+                        conversation_id = cid
+                    idx = su.get('step_index')
+                    if type(idx) is int and idx > max_step:
+                        max_step = idx
+                res = event.get('result')
+                if isinstance(res, dict):
+                    cid = res.get('conversation_id')
+                    if isinstance(cid, str) and cid:
+                        conversation_id = cid
+    except OSError:
+        return None, -1
+    return conversation_id, max_step
+
+
+def format_agy_missing_action(item):
+    """Translate an audit missing-read entry into a bounded agy shell command instruction."""
+    source_range = re.fullmatch(
+        r'original source (.+) lines ([1-9][0-9]*)-([1-9][0-9]*) with a bounded Read \(offset and limit\)',
+        item)
+    if source_range is not None:
+        path, start, end = source_range.group(1), int(source_range.group(2)), int(source_range.group(3))
+        if end - start + 1 <= AGY_SOURCE_READ_LINES:
+            return (f"run `sed -n '{start},{end}p' {shlex.quote(path)}` "
+                    '(if long lines cause `run_command` to truncate near ~10 KiB, split into smaller non-truncated `sed -n` windows under ~8 KiB each)')
+        return (f'run consecutive `sed -n` windows (at most {AGY_SOURCE_READ_LINES} lines and under ~8 KiB each) '
+                f'covering lines {start}-{end} of {shlex.quote(path)}')
+    boundary = re.fullmatch(r'original source (.+) with a bounded Read \(offset and limit\)', item)
+    if boundary is not None:
+        path = boundary.group(1)
+        return (f"run `sed -n '1,{AGY_SOURCE_READ_LINES}p' {shlex.quote(path)}` "
+                f'(keep each `sed -n` window at most {AGY_SOURCE_READ_LINES} lines and under ~8 KiB)')
+    patch_range = re.fullmatch(r'(.+) lines ([1-9][0-9]*)-([1-9][0-9]*)', item)
+    if patch_range is not None:
+        path, start, end = patch_range.group(1), int(patch_range.group(2)), int(patch_range.group(3))
+        if end - start + 1 <= READ_LINES:
+            return (f"run `sed -n '{start},{end}p' {shlex.quote(path)}` "
+                    '(keep under ~8 KiB; split into smaller windows if `run_command` truncates)')
+        return (f'run consecutive `sed -n` windows (at most {READ_LINES} lines and under ~8 KiB each) '
+                f'covering lines {start}-{end} of {shlex.quote(path)}')
+    if re.fullmatch(r'r[0-9A-Za-z._-]+-evidence\.md', Path(item).name):
+        return (f'run `cat -- {shlex.quote(item)}` '
+                '(or consecutive non-truncated `sed -n` windows under ~8 KiB each if `run_command` truncates)')
+    return f'run `cat -- {shlex.quote(item)}` in full'
+
+
+def agy_gap_check(args):
+    """Emit a continuation payload when an agy run has only recoverable unread evidence gaps."""
+    try:
+        submitted = json.loads(Path(args.result).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(submitted, dict) or not isinstance(submitted.get('findings'), list):
+        return 0
+    summary = submitted.get('summary')
+    if isinstance(summary, str) and summary.startswith('INCOMPLETE PROOF'):
+        return 0
+    conversation_id, max_step = agy_stream_cursor(args.raw)
+    if not conversation_id:
+        return 0
+    progress = {}
+    with tempfile.TemporaryDirectory(prefix='review-agy-gap-') as directory:
+        with contextlib.redirect_stdout(sys.stderr):
+            _, unique = assessed(argparse.Namespace(
+                adapter='agy', raw=args.raw, prompt=args.prompt, root=args.root,
+                session=args.session, seat=args.seat, deps=args.deps, result=args.result,
+                out=str(Path(directory) / 'audit.json'),
+                evidence_cache=getattr(args, 'evidence_cache', None)), progress)
+    missing = progress.get('missing') or []
+    if (not unique or not missing or not progress.get('recoverable')
+            or not set(progress.get('fatal', [])) <= READABLE_GAP_CODES):
+        return 0
+    listed = missing[:STOP_GATE_LISTED]
+    more = len(missing) - len(listed)
+    actions = [format_agy_missing_action(item) for item in listed]
+    prompt = (
+        'Your prior response left required evidence unread or uncredited by the read audit. '
+        'Remember: if `run_command` outputs "The tool\'s output was truncated due to being too long", '
+        'that call receives zero audit credit and must be re-read in narrower non-truncated windows '
+        'under ~8 KiB. Complete these missing reads next, in order, using standalone `run_command` '
+        'calls under 400 characters and under ~8 KiB stdout each: '
+        + '; '.join(actions)
+        + (f'; then the {more} further missing reads in prompt order' if more else '')
+        + '. After completing these reads (or dropping any finding whose citation cannot be verified), '
+        'return your complete JSON result matching the required schema.'
+    )
+    print(json.dumps({
+        'conversation_id': conversation_id,
+        'max_step_index': max_step,
+        'prompt': prompt,
+    }, sort_keys=True, separators=(',', ':')))
     return 0
 
 
@@ -4607,15 +4764,39 @@ def assess(args, blocked, progress=None):
                         })
                 except (KeyError, OSError, TypeError, ValueError, UnicodeError):
                     failures.append(violation('invalid-required-source-identity', args.adapter))
-            if observed_required_segments != sorted(observed_required_segments):
-                failures.append(violation('reordered-required-source-segments', args.adapter))
-            # A gap before a credited segment is final: reading it later is out of order.
             expected_segment_order = [
                 (required_index, segment.get('index'))
                 for required_index, required in enumerate(required_source_ranges)
                 for segment in required['segments']]
-            recoverable = recoverable and observed_required_segments == expected_segment_order[
-                :len(observed_required_segments)]
+            within_range_ordered = all(
+                observed_by_required[required_index] == [row['index'] for row in required['segments']]
+                for required_index, required in enumerate(required_source_ranges)
+                if 'patch_proof' not in required)
+            all_segments_complete = (
+                len(required_source_range_proofs) == len(required_source_ranges)
+                and len(observed_required_segments) == len(expected_segment_order)
+                and set(observed_required_segments) == set(expected_segment_order))
+            order_patch_calls = exact_patch_chunk_calls if patch_proof_mode == 'chunks' \
+                else proof_call_ids
+            order_packet_paths = list(assigned_paths)
+            order_segment_paths = [
+                session / segment['artifact']
+                for required in required_source_ranges for segment in required['segments']
+            ]
+            cross_range_complete_in_phase = (
+                all_segments_complete
+                and within_range_ordered
+                and required_ranges_contiguous(observed_required_segments)
+                and evidence_phase_barrier_ok(
+                    calls, outputs, order_patch_calls, order_packet_paths,
+                    order_segment_paths, evidence_index, root, session, verified_call_ranges))
+            if (observed_required_segments != sorted(observed_required_segments)
+                    and not cross_range_complete_in_phase):
+                failures.append(violation('reordered-required-source-segments', args.adapter))
+            # A gap before a credited segment is final unless phase-2 cross-range reads are complete.
+            recoverable = recoverable and (
+                observed_required_segments == expected_segment_order[:len(observed_required_segments)]
+                or cross_range_complete_in_phase)
             for turn in {turn for _, turn in paced_segment_calls}:
                 turn_calls = turns.get(turn, [])
                 source_only_batch = source_only_segment_turn(
@@ -4625,13 +4806,6 @@ def assess(args, blocked, progress=None):
                 if (segment_count > source_segment_batch_limit
                         or (segment_count > adapter_read_batch_limit and not source_only_batch)):
                     failures.append(violation('required-source-segment-batch-too-large', args.adapter))
-            order_patch_calls = exact_patch_chunk_calls if patch_proof_mode == 'chunks' \
-                else proof_call_ids
-            order_packet_paths = list(assigned_paths)
-            order_segment_paths = [
-                session / segment['artifact']
-                for required in required_source_ranges for segment in required['segments']
-            ]
             failures.extend(evidence_order_violations(
                 calls, outputs, order_patch_calls, order_packet_paths, order_segment_paths,
                 evidence_index, root, session,
@@ -4959,6 +5133,15 @@ def main():
     caches.add_argument('--root', required=True)
     caches.add_argument('--session', required=True)
     caches.add_argument('--cache', required=True)
+    agy_gaps = commands.add_parser('agy-gap-check')
+    agy_gaps.add_argument('--raw', required=True)
+    agy_gaps.add_argument('--prompt', required=True)
+    agy_gaps.add_argument('--root', required=True)
+    agy_gaps.add_argument('--session', required=True)
+    agy_gaps.add_argument('--result', required=True)
+    agy_gaps.add_argument('--seat')
+    agy_gaps.add_argument('--deps')
+    agy_gaps.add_argument('--evidence-cache')
     prompts = commands.add_parser('validate-prompt')
     prompts.add_argument('--root', required=True)
     prompts.add_argument('--session', required=True)
@@ -4987,6 +5170,8 @@ def main():
         return read_gate_init(args)
     if args.command == 'evidence-cache':
         return evidence_cache(args)
+    if args.command == 'agy-gap-check':
+        return agy_gap_check(args)
     if args.command == 'validate-prompt':
         try:
             return validate_prompt(args)

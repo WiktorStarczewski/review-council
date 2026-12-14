@@ -67,11 +67,23 @@ Evidence navigation indexes, evidence packets, patch chunks, and required source
 segments for `agy` seats are capped at 8 KiB so `cat --` output stays below `agy`
 `run_command`'s ~10 KiB stdout truncation limit; when an index still exceeds the limit,
 the read audit accepts complete coverage across bounded `sed -n` windows, and prompts
-guide `agy` seats to keep source reads to at most 100 lines, keep `run_command` command
-lines under 400 characters (below `agy`'s 512-character recorded `CommandLine` truncation),
-keep each `cat --`, `sed -n`, and `rg` call standalone with no redirections (such as
-`> /dev/null`) or `&&`/`||`/`;` chaining, and follow the read-only test-runner allowlist
-(refusing `node --test`, `yarn jest`, and `yarn --cwd`). A failed single-file read of a
+guide `agy` seats to keep source reads to at most 100 lines (and under ~8 KiB, starting at
+the exact required `sed -n` target range without widening, or consecutive <=100-line /
+~8 KiB `sed -n` windows when a target spans more than 100 lines), warn that truncated
+`run_command` outputs receive zero audit credit, keep `run_command` command lines under
+400 characters (below `agy`'s 512-character recorded `CommandLine` truncation), keep each
+`cat --`, `sed -n`, and `rg` call standalone with no redirections (such as `> /dev/null`)
+or `&&`/`||`/`;` chaining, and inspect source, tests, and existing CI evidence without
+running tests, package managers, builds, linters, or interpreters (avoiding refused
+commands such as `pnpm --filter ... test`, `node --test`, `yarn jest`, and `yarn --cwd`).
+Complete phase-2-bounded reads across distinct required source ranges retain an
+`evidence-read-order` advisory rather than a fatal `reordered-required-source-segments`
+failure when every range's own segments stay in order, un-interleaved, and ahead of the
+evidence index and source expansion; within-range reordering, interleaved ranges, and
+incomplete or post-index segment reads remain fatal. When an `agy` run completes with only
+recoverable unread evidence gaps (`READABLE_GAP_CODES`), `seats.d/agy.sh` runs one bounded
+in-session `agy --resume` continuation turn after filtering any replayed `step_update`
+events. A failed single-file read of a
 non-existent typoed artifact in the seat's own numbered evidence family is skipped cleanly by
 the read audit instead of failing with `unnamed-session-artifact` or counting toward the
 repository expansion budget. Evidence preparation (`rev-evidence.py`) uses that same 100-line
