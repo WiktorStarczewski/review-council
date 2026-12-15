@@ -523,11 +523,18 @@ render_prompt() (
     if [ -n "${EVIDENCE_TMP:-}" ] && [ -s "$EVIDENCE_TMP" ]; then
       echo '## Required reads, in this order'
       echo 'Finish each step before the next. Do not search or open another file early.'
-      python3 - "$EVIDENCE_TMP" <<'PY'
-import sys
+      python3 - "$EVIDENCE_TMP" "$ADAPTER" "$PROMPT_SOURCE_READ_LINES" <<'PY'
+import re, shlex, sys
 lines = open(sys.argv[1], encoding='utf-8').read().splitlines()
+adapter = sys.argv[2] if len(sys.argv) > 2 else ''
+source_read_lines = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 100
 has_source_context_packets = any(line.startswith('Source context packet: ') for line in lines)
 has_required_source_segments = any(line.startswith('Required source segment ') for line in lines)
+target_prefix = 'Required post-index original-source target: '
+target_pattern = re.compile(
+    r'(.+):([1-9][0-9]*)-([1-9][0-9]*) tree ([0-9a-f]{40}|[0-9a-f]{64}) '
+    r'blob ([0-9a-f]{40}|[0-9a-f]{64}) content SHA-256 ([0-9a-f]{64}) reasons (.+)'
+)
 # The evidence section below lists every required source range in order; repeating each one
 # here doubled the largest prompts.
 prefixes = (
@@ -559,6 +566,24 @@ for line in lines:
         step += 1
     elif line.startswith(prefixes):
         print('%d. %s' % (step, line))
+        if adapter == 'agy' and line.startswith(target_prefix):
+            match = target_pattern.fullmatch(line[len(target_prefix):])
+            if match is not None:
+                path = match.group(1)
+                start, end = int(match.group(2)), int(match.group(3))
+                if end - start + 1 <= source_read_lines:
+                    print(
+                        "   For agy: run `sed -n '"
+                        + f'{start},{end}p'
+                        + "' "
+                        + shlex.quote(path)
+                        + '` first without widening the line window (if long lines cause `run_command` to truncate near ~10 KiB, split into smaller non-truncated `sed -n` windows under ~8 KiB each).'
+                    )
+                else:
+                    first_end = min(end, start + source_read_lines - 1)
+                    print(
+                        f'   For agy: read lines {start}-{end} of {shlex.quote(path)} in consecutive `sed -n` windows of at most {source_read_lines} lines and under ~8 KiB each (starting with `sed -n \'{start},{first_end}p\' {shlex.quote(path)}`).'
+                    )
         step += 1
 print('%d. Searches return at most 80 lines. If more matches exist, narrow the pattern or the path and read the next page. Do not read an unbounded search result.' % step)
 PY
@@ -570,7 +595,7 @@ You are one independent reviewer on a read-only multi-model code review panel. S
 - Read only inside the repository, exact review-session artifacts named in this prompt, document inputs listed in this prompt, and explicitly named pinned dependency roots. Do not read any other review-session artifact, user or global rules, memories, skills, caches, other checkouts, or unrelated files.
 - Never edit files or run a command that changes the repository or its dependencies. Never run an interpreter or inline script (`node`, `python3`, `bash -c`, `eval`): the read-only policy refuses it.
 EOC
-    if [ "$ADAPTER" = codex ]; then
+    if [ "$ADAPTER" = codex ] || [ "$ADAPTER" = agy ]; then
       cat <<'EOC'
 - Use existing CI evidence for runtime checks. Inspect source and tests without executing tests, builds, linters, or type checks. If a claim can only be settled by running new code, say in the finding that it is unverified at runtime. Unread assigned evidence or an exhausted review-call budget still requires an INCOMPLETE PROOF result.
 EOC
@@ -600,6 +625,9 @@ EOC
     fi
     if [ "$HAS_PACKETS" = 1 ]; then
       printf ' Then read every listed source-context packet in full before source expansion. Treat each packet entry as exact original source at its recorded path and one-based lines.'
+    fi
+    if [ "$HAS_SEGMENTS" = 1 ]; then
+      printf ' Then read every listed required source segment in exact listed order and in full before the evidence index or source expansion, without skipping any listed segment.'
     fi
     echo
     printf '2. Locate the enclosing symbol or named section, then search definitions, direct references, related tests, and config gates.'
@@ -670,8 +698,8 @@ For shell searches, prefer simple fixed-string patterns such as `rg -n -F 'aria-
 EOC
       elif [ "$ADAPTER" = agy ]; then
         cat <<'EOC'
-For Antigravity seats, use `run_command` (shell commands) for all artifact reads, source windows, and searches so every read's bytes appear in the transcript: e.g. `cat -- '<artifact>'`, `sed -n '40,75p' 'src/file.ts'`, and `rg -n -F 'symbolName' 'src/path' | head -80`. Keep every `cat -- <artifact>`, `sed -n`, and `rg ... | head -80` as a single standalone command with no output redirections (such as `> /dev/null`) and no `&&`, `||`, or `;` chaining (do not combine source files or ranges). Keep every `sed -n` source or patch window below ~8 KiB so `run_command` output stays under its ~10 KiB stdout limit, splitting further when lines are long. Keep every command you compose under 400 characters using repo-relative paths for repository files and short patterns (keep rendered artifact paths and any `Required cluster sibling search` unchanged; split long self-authored alternations or multi-file path lists across separate calls), because `agy` truncates recorded commands at 512 characters and breaks the audit.
-Run no program the read-only policy refuses, since one refused command can fail the whole review: no `node` (including `node --test`), `python3` or other interpreter, no `make`, no bare `tsc`, and no `yarn --cwd`, `yarn jest`, or `yarn ts`. A `yarn`, `npm`, or `pnpm` script runs only when named `test`, `tests`, `lint`, `typecheck`, `type-check`, `check`, `tsc`, `types`, `coverage`, or `spec`, alone or before `:`; `npx` runs only `jest`, `vitest run`, `tsc --noEmit`, `eslint`, `mocha`, or `prettier --check`; direct runners allow `cargo test`, `cargo clippy`, `go test`, and `pytest`; and no runner takes `--fix`, `--write`, or `-u`.
+For Antigravity seats, use `run_command` (shell commands) for all artifact reads, source windows, and searches so every read's bytes appear in the transcript: e.g. `cat -- '<artifact>'`, `sed -n '40,75p' 'src/file.ts'`, and `rg -n -F 'symbolName' 'src/path' | head -80`. Keep every `cat -- <artifact>`, `sed -n`, and `rg ... | head -80` as a single standalone command with no output redirections (such as `> /dev/null`) and no `&&`, `||`, or `;` chaining (do not combine source files or ranges). Keep every `sed -n` source or patch window below ~8 KiB so `run_command` output stays under its ~10 KiB stdout limit, splitting further when lines are long. If `run_command` outputs "The tool's output was truncated due to being too long", that call receives zero read-audit credit even though a preview is shown; immediately re-read any required or cited lines in narrower non-truncated `sed -n` windows under ~8 KiB each. Keep every command you compose under 400 characters using repo-relative paths for repository files and short patterns (keep rendered artifact paths and any `Required cluster sibling search` unchanged; split long self-authored alternations or multi-file path lists across separate calls), because `agy` truncates recorded commands at 512 characters and breaks the audit.
+Use existing CI evidence for runtime checks; leave tests, builds, linters, and type checks to CI. Do not execute test runners, package managers, build tools, or interpreters (`pnpm`, `npm`, `yarn`, `npx`, `cargo`, `go`, `pytest`, `node`, `python3`, `make`, `tsc`, `bash -c`, `eval`), since one refused command (such as `pnpm --filter ... test`, `node --test`, `yarn --cwd`, or `yarn jest`) fails the whole review.
 EOC
       fi
     fi
