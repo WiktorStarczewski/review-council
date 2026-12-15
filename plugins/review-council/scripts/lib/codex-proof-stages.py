@@ -600,16 +600,22 @@ def prepared_stages(prompt, seat, model, stage_dir):
     return stages
 
 
-def stage_prompt_text(number, total, kind, commands, repair=None):
+def stage_prompt_text(number, total, kind, commands, repair=None, repeated=False):
     heading = f'Prepared evidence read stage {number} of {total} ({kind})'
     lines = [heading + (f', repair turn {repair}.' if repair else '.')]
     if repair:
         lines.append('The previous turn did not deliver the read below. Do not reread anything else.')
+    elif repeated:
+        lines.append(
+            'The previous turn repeated a command that had already succeeded. '
+            'Run each listed command only once.'
+        )
     lines.extend([
         'Read exactly the listed prepared artifact(s), in order, with one native shell tool call per line.',
         'Each listed artifact path is permitted for this turn even if its parent directory is denied.',
         'Run the listed commands directly without checking or listing their parent directories.',
         'Do not search, read anything else, review the change, or combine commands.',
+        'Run each listed command once and stop as soon as it succeeds; never repeat a command that already returned exit 0.',
         'After all reads succeed, respond exactly READ_STAGE_COMPLETE and stop.',
     ])
     lines.extend('Read exactly: ' + command for command in commands)
@@ -908,11 +914,18 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
     total = len(plan)
     credited = set(state['credited'])
     pending = state['pending']
+    prior_repeated = False
     if pending is not None:
         reads = pending['reads']
         if exact_stage_turn(turn, reads, root, session, audit):
             credited.update(read['command'] for read in reads)
         else:
+            ok_commands = [
+                audit.unwrap_shell(row['command'])
+                for row in codex_call_rows(turn, audit).values()
+                if row['success']
+            ]
+            prior_repeated = len(ok_commands) > len(set(ok_commands))
             credited, reason = audit_credited_reads(
                 plan, raw, prompt, root, session, seat, deps, audit, stage_dir / EVIDENCE_CACHE)
             if reason:
@@ -956,7 +969,8 @@ def stage_step(stage_dir, raw, turn, prompt, seat, root, session, deps=None):
     state['turns'] = state.get('turns', 0) + 1
     path = stage_dir / f"turn-{state['turns']:04d}.prompt"
     path.write_text(stage_prompt_text(index + 1, total, stage['kind'],
-                                      [read['command'] for read in remaining], repair),
+                                      [read['command'] for read in remaining], repair,
+                                      repeated=prior_repeated),
                     encoding='utf-8')
     grants = {':minimal': 'read', **dict.fromkeys((read['path'] for read in remaining), 'read')}
     if sys.platform == 'darwin':

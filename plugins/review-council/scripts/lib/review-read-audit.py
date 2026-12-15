@@ -65,9 +65,15 @@ CLAUDE_EMPTY_READ = '<system-reminder>Warning: the file exists but the contents 
 READ_TOOLS = {'read', 'read_file'}
 SEARCH_TOOLS = {'grep', 'search_file_content', 'search_files', 'code_search'}
 SHELL_TOOLS = {'bash', 'shell', 'run_shell_command', 'run_terminal_command', 'command_execution', 'run_command'}
+AGY_SANDBOX_NOTICE = (
+    r'There were sandbox errors that may or may not be related to the failure\. '
+    r'If you think the failure is because of running in the sandbox, you can run the '
+    r'command again with `BypassSandbox` set to true to request explicit user permission\.\n\n'
+)
 AGY_COMMAND_OUTPUT = re.compile(
     r'^(?:Created At: [^\n]*\n)?(?:Completed At: [^\n]*\n)?'
     r'Command exited with code (-?[0-9]+)\.\n\n'
+    r'(' + AGY_SANDBOX_NOTICE + r')?'
     r'(?:Command output:\n([\s\S]*)|No output from the command\.?)\Z')
 DISCOVERY_TOOLS = {'glob', 'list_directory'}
 RECOGNIZED_TOOLS = READ_TOOLS | SEARCH_TOOLS | SHELL_TOOLS | DISCOVERY_TOOLS
@@ -1627,12 +1633,11 @@ def extract_outputs(adapter, event):
                 name = ti.get('name') or su.get('tool_name') or ''
                 raw = ti['output']
                 if name == 'run_command' and isinstance(raw, str):
-                    text = re.sub(r'\r+\n', '\n', raw)
-                    match = AGY_COMMAND_OUTPUT.fullmatch(text)
-                    if match is not None:
-                        code = int(match.group(1))
-                        body = match.group(2) if match.group(2) is not None else ''
+                    parsed = parse_agy_command_output(raw)
+                    if parsed is not None:
+                        code, body = parsed
                         return [(agy_step_call_id(su), code == 0, body, None)]
+                    text = re.sub(r'\r+\n', '\n', raw)
                     return [(agy_step_call_id(su), False, text, None)]
                 return [(agy_step_call_id(su), isinstance(raw, str), raw, None)]
     return []
@@ -1696,6 +1701,20 @@ def codex_exit_code(adapter, event):
     return code if type(code) is int else None
 
 
+def parse_agy_command_output(raw):
+    """Return `(exit_code, output_body)` from an Antigravity `run_command` wrapper, or `None`."""
+    if not isinstance(raw, str):
+        return None
+    match = AGY_COMMAND_OUTPUT.fullmatch(re.sub(r'\r+\n', '\n', raw))
+    if match is None:
+        return None
+    code = int(match.group(1))
+    # Only accept the sandbox-error notice on non-zero exits; never mask a failure onto exit 0.
+    if code == 0 and match.group(2):
+        return None
+    return code, (match.group(3) if match.group(3) is not None else '')
+
+
 def agy_exit_code(adapter, event):
     if adapter != 'agy' or event.get('event') != 'step_update':
         return None
@@ -1706,11 +1725,36 @@ def agy_exit_code(adapter, event):
     if not isinstance(ti, dict):
         return None
     name = ti.get('name') or su.get('tool_name') or ''
-    raw = ti.get('output')
-    if name != 'run_command' or not isinstance(raw, str):
+    if name != 'run_command':
         return None
-    match = AGY_COMMAND_OUTPUT.fullmatch(re.sub(r'\r+\n', '\n', raw))
-    return int(match.group(1)) if match is not None else None
+    parsed = parse_agy_command_output(ti.get('output'))
+    return parsed[0] if parsed is not None else None
+
+
+def osa_distance(left, right, limit):
+    """Optimal String Alignment distance with early exit above `limit`."""
+    if abs(len(left) - len(right)) > limit:
+        return limit + 1
+    rows, cols = len(left), len(right)
+    dp = [[0] * (cols + 1) for _ in range(rows + 1)]
+    for row in range(rows + 1):
+        dp[row][0] = row
+    for col in range(cols + 1):
+        dp[0][col] = col
+    for row in range(1, rows + 1):
+        row_min = cols + rows
+        for col in range(1, cols + 1):
+            cost = 0 if left[row - 1] == right[col - 1] else 1
+            best = min(dp[row - 1][col] + 1, dp[row][col - 1] + 1, dp[row - 1][col - 1] + cost)
+            if (row > 1 and col > 1 and left[row - 1] == right[col - 2]
+                    and left[row - 2] == right[col - 1]):
+                best = min(best, dp[row - 2][col - 2] + 1)
+            dp[row][col] = best
+            if best < row_min:
+                row_min = best
+        if row_min > limit and row == cols:
+            return limit + 1
+    return dp[rows][cols]
 
 
 def unresolved_path_lexists(raw_path, root):
@@ -1719,30 +1763,54 @@ def unresolved_path_lexists(raw_path, root):
     return os.path.lexists(os.path.normpath(str(raw_target)))
 
 
+def path_has_parent_traversal(raw_path):
+    """Reject literal or expanded `..` components so traversal never counts as a typo."""
+    expanded = os.path.expandvars(os.path.expanduser(str(raw_path)))
+    return '..' in Path(str(raw_path)).parts or '..' in Path(expanded).parts
+
+
 def authorized_session_artifact_typo(target, session, authorized):
-    if session is None or not authorized or target.parent != session or target in authorized:
+    if session is None or not authorized or target in authorized or os.path.lexists(target):
         return False
-    if os.path.lexists(target):
+    if target.parent == session:
+        segment_prefixes = set()
+        chunk_prefixes = set()
+        packet_prefixes = set()
+        for path in authorized:
+            if path.parent != session:
+                continue
+            if match := AUTHORIZED_SEGMENT_PREFIX.fullmatch(path.name):
+                segment_prefixes.add(match.group(1))
+            elif match := AUTHORIZED_CHUNK_PREFIX.fullmatch(path.name):
+                chunk_prefixes.add(match.group(1))
+            elif match := AUTHORIZED_PACKET_PREFIX.fullmatch(path.name):
+                packet_prefixes.add(match.group(1))
+        name = target.name
+        return (any(re.fullmatch(re.escape(prefix) + r'[0-9]+(?:-[0-9]+)?\.txt', name)
+                    for prefix in segment_prefixes)
+                or any(re.fullmatch(re.escape(prefix) + r'[0-9]+\.txt', name)
+                       for prefix in chunk_prefixes)
+                or any(re.fullmatch(re.escape(prefix) + r'[0-9]+\.json', name)
+                       for prefix in packet_prefixes))
+    # Also tolerate a small typo in one nonexistent session ancestor directory for an exact artifact.
+    if (session / target.name) not in authorized or os.path.lexists(target.parent):
         return False
-    segment_prefixes = set()
-    chunk_prefixes = set()
-    packet_prefixes = set()
-    for path in authorized:
-        if path.parent != session:
-            continue
-        if match := AUTHORIZED_SEGMENT_PREFIX.fullmatch(path.name):
-            segment_prefixes.add(match.group(1))
-        elif match := AUTHORIZED_CHUNK_PREFIX.fullmatch(path.name):
-            chunk_prefixes.add(match.group(1))
-        elif match := AUTHORIZED_PACKET_PREFIX.fullmatch(path.name):
-            packet_prefixes.add(match.group(1))
-    name = target.name
-    return (any(re.fullmatch(re.escape(prefix) + r'[0-9]+(?:-[0-9]+)?\.txt', name)
-                for prefix in segment_prefixes)
-            or any(re.fullmatch(re.escape(prefix) + r'[0-9]+\.txt', name)
-                   for prefix in chunk_prefixes)
-            or any(re.fullmatch(re.escape(prefix) + r'[0-9]+\.json', name)
-                   for prefix in packet_prefixes))
+    target_parts = target.parent.parts
+    session_parts = session.parts
+    if len(target_parts) != len(session_parts) or not target_parts or target_parts[0] != session_parts[0]:
+        return False
+    diffs = [index for index, (actual, expected) in enumerate(zip(target_parts, session_parts))
+             if actual != expected]
+    if len(diffs) != 1:
+        return False
+    diff_index = diffs[0]
+    actual, expected = target_parts[diff_index], session_parts[diff_index]
+    if len(expected) < 6:
+        return False
+    max_distance = 1 if len(expected) < 12 else 2
+    if osa_distance(actual, expected, max_distance) > max_distance:
+        return False
+    return not os.path.lexists(Path(*target_parts[:diff_index + 1]))
 
 
 def missing_session_artifact_read(adapter, name, data, output, root, session, authorized):
@@ -1784,6 +1852,8 @@ def missing_session_artifact_read(adapter, name, data, output, root, session, au
         if len(candidates) != 1:
             return False
         raw_path = candidates[0]
+        if path_has_parent_traversal(raw_path):
+            return False
         try:
             target = resolved(raw_path, root)
         except (OSError, ValueError):
@@ -1805,7 +1875,7 @@ def missing_session_artifact_read(adapter, name, data, output, root, session, au
                     and (raw_path in lines[0] or str(target) in lines[0]))
     if normalized in READ_TOOLS:
         raw_path = tool_path(data)
-        if not isinstance(raw_path, str) or not raw_path:
+        if not isinstance(raw_path, str) or not raw_path or path_has_parent_traversal(raw_path):
             return False
         try:
             target = resolved(raw_path, root)
