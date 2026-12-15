@@ -84,8 +84,11 @@ incomplete or post-index segment reads remain fatal. When an `agy` run completes
 recoverable unread evidence gaps (`READABLE_GAP_CODES`), `seats.d/agy.sh` runs one bounded
 in-session `agy --resume` continuation turn after filtering any replayed `step_update`
 events. A failed single-file read of a
-non-existent typoed artifact in the seat's own numbered evidence family is skipped cleanly by
-the read audit instead of failing with `unnamed-session-artifact` or counting toward the
-repository expansion budget. Evidence preparation (`rev-evidence.py`) uses that same 100-line
+non-existent typoed artifact in the seat's own numbered evidence family (including a
+single-component typo in a non-existent session parent directory on an exact authorized
+artifact), or a non-zero `agy --sandbox` command wrapper carrying its sandbox error
+notice, is handled cleanly by the read audit instead of failing with
+`unnamed-session-artifact`, `path-outside-scope`, or counting toward the repository
+expansion budget. Evidence preparation (`rev-evidence.py`) uses that same 100-line
 `agy` source-window limit when sizing mandatory cluster windows, capacity budgets, and
 automatic plan-source promotions.

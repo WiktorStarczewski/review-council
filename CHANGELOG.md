@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.8
+
+- Parse the `agy --sandbox` error-notice wrapper on non-zero `run_command` exits in `review-read-audit.py` so self-corrected typos skip cleanly instead of inflating expansion calls or failing with `unnamed-session-artifact`.
+- Tolerate a small nonexistent single-component typo in an ancestor directory when reading an exact authorized session artifact for that seat, while keeping `..` traversal and existing sibling paths blocked.
+- Remind Codex prepared-evidence turns to run each listed command only once when the previous turn repeated a successful read.
+
 ## 0.11.7
 
 - Guide Antigravity (`agy`) reviewers to inspect source and existing CI evidence without running package-manager or test commands, and to start required targets at bounded `sed -n` windows without widening into truncated `run_command` output.

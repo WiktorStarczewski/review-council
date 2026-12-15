@@ -646,9 +646,9 @@ class AgyHostTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(repo_dir), *cmd], check=True)
 
     def _prepare_evidence_fixture(self, name, seats, *, patch_bytes_target=20000,
-                                  patch_chunks_mode='auto', short_lines=False):
+                                  patch_chunks_mode='auto', short_lines=False, session_dir=None):
         repo = self.root / (name + '-repo')
-        session = self.root / (name + '-session')
+        session = Path(session_dir) if session_dir is not None else (self.root / (name + '-session'))
         session.mkdir(parents=True, exist_ok=True)
         self._init_git_repo(repo)
         (repo / 'src').mkdir()
@@ -1617,8 +1617,16 @@ class AgyHostTests(unittest.TestCase):
     def _build_agy_events_with_failures(self, repo, steps):
         events = [{'event': 'init', 'init': {'model': 'gemini-4-hydrogen-xhigh'}}]
         for idx, item in enumerate(steps, 1):
+            sandbox_notice = False
+            no_output = False
             if isinstance(item, tuple):
-                cmd, code, raw_out = item
+                if len(item) == 3:
+                    cmd, code, raw_out = item
+                else:
+                    cmd, code, raw_out, sandbox_notice = item
+                    if raw_out is None:
+                        no_output = True
+                        raw_out = ''
             else:
                 cmd = item
                 proc = subprocess.run(
@@ -1634,13 +1642,20 @@ class AgyHostTests(unittest.TestCase):
                 'tool_name': 'run_command',
                 'tool_info': {'name': 'run_command', 'parameters': {'CommandLine': cmd}},
             }})
+            notice = (
+                'There were sandbox errors that may or may not be related to the failure. '
+                'If you think the failure is because of running in the sandbox, you can run the '
+                'command again with `BypassSandbox` set to true to request explicit user '
+                'permission.\n\n'
+            ) if sandbox_notice else ''
+            trailer = 'No output from the command.' if no_output else f'Command output:\n{raw_out}'
             formatted = re.sub(
                 r'(?<!\r)\n',
                 '\r\n',
                 'Created At: 2026-11-23T00:00:00Z\n'
                 'Completed At: 2026-11-23T00:00:01Z\n'
                 f'Command exited with code {code}.\n\n'
-                f'Command output:\n{raw_out}',
+                f'{notice}{trailer}',
             )
             events.append({'event': 'step_update', 'step_update': {
                 'step_type': 'tool', 'step_index': idx, 'state': 'DONE',
@@ -2506,6 +2521,160 @@ else:
         )
         self.assertEqual(run_bad.returncode, 2, run_bad.stdout + run_bad.stderr)
         self.assertEqual(len(json.loads(inv_bad.read_text(encoding='utf-8'))), 1)
+
+    def test_agy_sandbox_error_notice_wrapper_on_typo_and_exit_zero_rejection(self):
+        repo, session, manifest, prompt_path, result_file, rra = (
+            self._prepare_agy_typo_fixture('sandbox-notice')
+        )
+        ctx = manifest['source_context']['seats']['agy-1']
+        seg_name = next(
+            seg['artifact'] for row in ctx['required_source_ranges'] for seg in row['segments']
+        )
+        typo_seg = session / re.sub(r'-(\d+)-(\d+)\.txt$', r'-0\1-\2.txt', seg_name)
+        pre_cmds, idx_cmds, post_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        expansion_limit = manifest['task_capacity']['seats']['agy-1'][
+            'repository_expansion_call_limit'
+        ]
+        padded_post = list(post_cmds) + [
+            "sed -n '1,10p' 'src/lib.py'" for _ in range(expansion_limit - len(post_cmds))
+        ]
+        typo_step = (
+            f'cat -- {shlex.quote(str(typo_seg))}',
+            1,
+            f'cat: {typo_seg}: No such file or directory\n',
+            True,
+        )
+        no_out_step = (
+            f'cat -- {shlex.quote(str(typo_seg))}',
+            1,
+            None,
+            True,
+        )
+        # Sandbox warning wrapper on missing-file typo skips cleanly without using expansion budget.
+        doc, codes = self._audit_agy_steps(
+            rra, 'sandbox-notice-ok', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + [typo_step] + idx_cmds + padded_post,
+        )
+        self.assertEqual(doc['status'], 'valid', doc)
+        self.assertEqual(doc['violations'], [])
+        self.assertEqual(codes, set(), doc)
+
+        # Missing-file typo without sandbox notice succeeds, and sandbox notice + No output stays unrecognized.
+        self.assertEqual(rra.parse_agy_command_output(
+            'Command exited with code 1.\n\n'
+            'There were sandbox errors that may or may not be related to the failure. '
+            'If you think the failure is because of running in the sandbox, you can run the '
+            'command again with `BypassSandbox` set to true to request explicit user permission.\n\n'
+            'No output from the command.'
+        ), (1, ''))
+        # Never mask an exit-0 wrapper carrying the sandbox failure notice as clean exit 0.
+        self.assertIsNone(rra.parse_agy_command_output(
+            'Command exited with code 0.\n\n'
+            'There were sandbox errors that may or may not be related to the failure. '
+            'If you think the failure is because of running in the sandbox, you can run the '
+            'command again with `BypassSandbox` set to true to request explicit user permission.\n\n'
+            'Command output:\nok\n'
+        ))
+        self.assertIsNone(rra.agy_exit_code('agy', {'event': 'step_update', 'step_update': {
+            'step_type': 'tool', 'state': 'DONE', 'tool_info': {
+                'name': 'run_command',
+                'output': (
+                    'Command exited with code 0.\n\n'
+                    'There were sandbox errors that may or may not be related to the failure. '
+                    'If you think the failure is because of running in the sandbox, you can run the '
+                    'command again with `BypassSandbox` set to true to request explicit user '
+                    'permission.\n\nNo output from the command.'
+                ),
+            },
+        }}))
+        bad_doc, bad_codes = self._audit_agy_steps(
+            rra, 'sandbox-no-out', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + [no_out_step] + idx_cmds + padded_post,
+        )
+        self.assertEqual(bad_doc['status'], 'invalid', bad_doc)
+        self.assertIn('unnamed-session-artifact', bad_codes)
+
+    def test_parent_dir_typo_on_authorized_artifact_and_security_negatives(self):
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        # Nest session under long UUID-like and medium parent directories to test both thresholds.
+        conv_dir = 'f4bb9529-9088-484b-b8d3-ea455de8de3d'
+        short_dir = 'short'
+        nested = self.root / 'nested-parent' / conv_dir / 'scratch123' / short_dir / 'session'
+        _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
+            'parent-typo', agy_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+            session_dir=nested,
+        )
+        subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check parent typos',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=True, timeout=60,
+        )
+        prompt_path = session / 'r1-agy-1.prompt.md'
+        result_file = self.root / 'nested-result.json'
+        result_file.write_text('{"summary":"ok","findings":[]}\n', encoding='utf-8')
+        rra = load('review_read_audit_parent_typo', LIB / 'review-read-audit.py')
+        pre_cmds, idx_cmds, post_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        chunk_name = manifest['patch_sets'][manifest['assignments']['agy-1']['patch_set']]['chunks'][0]['artifact']
+
+        typo_conv = session.parent.parent.parent.parent / 'f4bb9529-9088-484b-8b3d-ea455de8de3d' / 'scratch123' / short_dir / 'session' / chunk_name
+        typo_med = session.parent.parent.parent / 'scrach123' / short_dir / 'session' / chunk_name
+        self.assertFalse(typo_conv.exists())
+        doc, codes = self._audit_agy_steps(
+            rra, 'parent-typo-ok', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + [
+                (f'cat -- {shlex.quote(str(typo_conv))}', 1, f'cat: {typo_conv}: No such file or directory\n', True),
+                (f'cat -- {shlex.quote(str(typo_med))}', 1, f'cat: {typo_med}: No such file or directory\n', True),
+            ] + idx_cmds + post_cmds,
+        )
+        self.assertEqual(doc['status'], 'valid', doc)
+        self.assertEqual(codes, set(), doc)
+
+        # Direct Read-tool check on nonexistent parent typo.
+        self.assertTrue(rra.missing_session_artifact_read(
+            'claude', 'Read', {'file_path': str(typo_conv)},
+            {'success': False, 'value': 'File does not exist.'},
+            repo, session.resolve(), { (session / chunk_name).resolve() },
+        ))
+
+        # Security negatives: ALL must fail the audit!
+        existing_sib = session.parent.parent.parent.parent / 'f4bb9529-9088-484b-b8d4-ea455de8de3d' / 'scratch123' / short_dir / 'session'
+        existing_sib.mkdir(parents=True, exist_ok=True)
+        symlink_ancestor = session.parent.parent.parent.parent / 'f4bb9529-9088-484b-b8e3-ea455de8de3d'
+        os.symlink('/nonexistent/target', symlink_ancestor)
+        try:
+            negatives = [
+                ('existing-sibling-dir', str(existing_sib / chunk_name), f'cat: {existing_sib / chunk_name}: No such file or directory\n'),
+                ('symlink-ancestor', str(symlink_ancestor / 'scratch123' / short_dir / 'session' / chunk_name),
+                 f"cat: {symlink_ancestor / 'scratch123' / short_dir / 'session' / chunk_name}: No such file or directory\n"),
+                ('short-component', str(session.parent.parent / 'shrot' / 'session' / chunk_name),
+                 f"cat: {session.parent.parent / 'shrot' / 'session' / chunk_name}: No such file or directory\n"),
+                ('distance-too-large', str(session.parent.parent.parent / 'scrXXXX3' / short_dir / 'session' / chunk_name),
+                 f"cat: {session.parent.parent.parent / 'scrXXXX3' / short_dir / 'session' / chunk_name}: No such file or directory\n"),
+                ('two-diff-dirs', str(session.parent.parent.parent.parent / 'f4bb9529-9088-484b-8b3d-ea455de8de3d' / 'scrach123' / short_dir / 'session' / chunk_name),
+                 f"cat: {session.parent.parent.parent.parent / 'f4bb9529-9088-484b-8b3d-ea455de8de3d' / 'scrach123' / short_dir / 'session' / chunk_name}: No such file or directory\n"),
+                ('unauthorized-name', str(typo_conv.parent / 'findings.md'),
+                 f"cat: {typo_conv.parent / 'findings.md'}: No such file or directory\n"),
+                ('sibling-seat-name', str(typo_conv.parent / 'r1-agy-2.json'),
+                 f"cat: {typo_conv.parent / 'r1-agy-2.json'}: No such file or directory\n"),
+                ('dotdot-traversal', f"{session.parent.parent.parent}/../f4bb9529-9088-484b-8b3d-ea455de8de3d/scratch123/{short_dir}/session/{chunk_name}",
+                 f"cat: {session.parent.parent.parent}/../f4bb9529-9088-484b-8b3d-ea455de8de3d/scratch123/{short_dir}/session/{chunk_name}: No such file or directory\n"),
+                ('permission-denied', str(typo_conv), f'cat: {typo_conv}: Permission denied\n'),
+                ('extra-stdout-line', str(typo_conv), f'leak\ncat: {typo_conv}: No such file or directory\n'),
+            ]
+            for label, bad_path, err_out in negatives:
+                with self.subTest(case=label):
+                    neg_doc, _ = self._audit_agy_steps(
+                        rra, f'parent-neg-{label}', repo, session, prompt_path, 'agy-1', result_file,
+                        pre_cmds + [(f'cat -- {shlex.quote(bad_path)}', 1, err_out, False)] + idx_cmds + post_cmds,
+                    )
+                    self.assertEqual(neg_doc['status'], 'invalid', (label, neg_doc))
+        finally:
+            symlink_ancestor.unlink()
 
 
 if __name__ == '__main__':

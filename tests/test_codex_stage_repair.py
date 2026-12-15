@@ -633,6 +633,81 @@ class StageRepairTests(unittest.TestCase):
         self.assertEqual(len(transcript), 2)
         self.assertIn('invalid-plan-first-call', transcript[-1][1])
 
+    def test_parent_dir_typo_on_redundant_chunk_read_advances_and_audits_valid(self):
+        nested_base = self.base / 'f4bb9529-9088-484b-b8d3-ea455de8de3d'
+        root, session, prompt = build_session(nested_base, 6)
+        stage_dir = Path(tempfile.mkdtemp(dir=self.base))
+        subprocess.run(
+            [sys.executable, str(HELPER), '--prompt', str(prompt), '--seat', SEAT,
+             '--model', MODEL, '--stage-dir', str(stage_dir)], check=True,
+        )
+        seat = Seat(root, session, prompt, stage_dir)
+        planned = self.plan_reads(seat)
+        stage1_cmd = planned[0][0]
+        typo_cmd = stage1_cmd.replace(
+            'f4bb9529-9088-484b-b8d3-ea455de8de3d',
+            'f4bb9529-9088-484b-8b3d-ea455de8de3d',
+        )
+        self.assertNotEqual(typo_cmd, stage1_cmd)
+        step1 = seat.step()
+        self.assertEqual(step1[0], 'run')
+        # Simulate Turn 8: item_0 succeeds on real chunk, redundant item_1 typos the UUID parent dir.
+        seat.turns += 1
+        typo_path = typo_cmd.split()[-1].strip("'\"")
+        events = [
+            {'type': 'thread.started', 'thread_id': 'thread-1'},
+            {'type': 'turn.started'},
+            *seat.call(stage1_cmd),
+            {'type': 'item.started', 'item': {
+                'id': 'call_typo', 'type': 'command_execution',
+                'command': '/bin/zsh -lc ' + shlex.quote(typo_cmd), 'exit_code': None}},
+            {'type': 'item.completed', 'item': {
+                'id': 'call_typo', 'type': 'command_execution',
+                'command': '/bin/zsh -lc ' + shlex.quote(typo_cmd), 'exit_code': 1,
+                'aggregated_output': f'cat: {typo_path}: No such file or directory\n'}},
+            {'type': 'item.completed', 'item': {
+                'id': f'answer_{seat.turns}', 'type': 'agent_message',
+                'text': 'READ_STAGE_COMPLETE'}},
+            {'type': 'turn.completed', 'usage': {}},
+        ]
+        raw_text = ''.join(json.dumps(ev) + '\n' for ev in events)
+        seat.turn.write_text(raw_text)
+        seat.raw.write_text(raw_text)
+        # Subsequent stages run normally and advance without audit-refuse.
+        rest = self.drive(seat, limit=60)
+        self.assertEqual(rest[-1], ['done'])
+        self.assertEqual(self.finish_and_audit(seat)[:2], (0, []))
+
+    def test_repeated_successful_stage_read_adds_single_run_reminder(self):
+        # Clean turn: no duplicate-read reminder on next stage.
+        clean = self.seat()
+        clean_step1 = clean.step()
+        clean.run(reads(clean_step1[1]))
+        clean_step2 = clean.step()
+        self.assertEqual(clean_step2[0], 'run')
+        self.assertNotIn(
+            'The previous turn repeated a command that had already succeeded.',
+            Path(clean_step2[1]).read_text(),
+        )
+
+        # Turn repeats a successful command: next stage adds the reminder and still finishes valid.
+        dup = self.seat()
+        step1 = dup.step()
+        listed1 = reads(step1[1])
+        dup.run(listed1 + listed1)
+        step2 = dup.step()
+        self.assertEqual(step2[0], 'run')
+        self.assertIn(
+            'The previous turn repeated a command that had already succeeded. '
+            'Run each listed command only once.',
+            Path(step2[1]).read_text(),
+        )
+        # Finish remaining stages normally.
+        dup.run(reads(step2[1]))
+        rest = self.drive(dup)
+        self.assertEqual(rest[-1], ['done'])
+        self.assertEqual(self.finish_and_audit(dup)[:2], (0, []))
+
 
 if __name__ == '__main__':
     unittest.main()
