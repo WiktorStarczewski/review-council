@@ -91,4 +91,9 @@ notice, is handled cleanly by the read audit instead of failing with
 `unnamed-session-artifact`, `path-outside-scope`, or counting toward the repository
 expansion budget. Evidence preparation (`rev-evidence.py`) uses that same 100-line
 `agy` source-window limit when sizing mandatory cluster windows, capacity budgets, and
-automatic plan-source promotions.
+automatic plan-source promotions. Because each `agy` window reads at most 100 lines
+(half of Codex's 200-line source reads) inside a 1M-token context window, `agy`
+`hydrogen` and `neon` seats receive a 12× repository read-budget multiplier (`192`
+expansion / `144` mandatory with a target; `240` expansion / `192` mandatory without
+a target), matching Codex Luna's line-coverage budget without failing on small read
+limits.

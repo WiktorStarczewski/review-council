@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.9
+
+- Scale the repository read and refutation budget by 12× (`144`/`192` mandatory reads; `192`/`240` expansion calls) for Antigravity (`agy`) `hydrogen` and `neon` models so 100-line `run_command` reads achieve parity with Codex Luna on large diffs.
+- Keep `codex_review_turn_call_limit_for_model` scoped to Luna models and preserve backward validation and audit compatibility for pre-0.11.9 unscaled `agy` evidence manifests.
+
 ## 0.11.8
 
 - Parse the `agy --sandbox` error-notice wrapper on non-zero `run_command` exits in `review-read-audit.py` so self-corrected typos skip cleanly instead of inflating expansion calls or failing with `unnamed-session-artifact`.
