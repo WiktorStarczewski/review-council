@@ -2900,6 +2900,156 @@ else:
         with self.assertRaises(ValueError):
             ev.validated_manifest(manifest_path, fresh=False)
 
+    def test_agy_split_full_state_owner_falls_back_to_owner_budget_past_smaller_codex_chain_floor(self):
+        repo = self.root / 'share-floor-repo'
+        session = self.root / 'share-floor-session'
+        session.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(repo)
+        (repo / 'src').mkdir()
+
+        comp_files = [f'src/mod_{i:02d}.py' for i in range(6)]
+        for i, rel in enumerate(comp_files):
+            imp = f'from src.mod_{i - 1:02d} import fn_{i - 1:02d}\n' if i > 0 else ''
+            body = ''.join(f'    k_{j:03d} = "old_{i:02d}_{j:03d}_{"x" * 72}"\n' for j in range(520))
+            ret = f'fn_{i - 1:02d}()' if i > 0 else 'k_000'
+            (repo / rel).write_text(f'{imp}def fn_{i:02d}():\n{body}    return {ret}\n', encoding='utf-8')
+        solo_body = ''.join(f'    s_{j:03d} = "old_{j:03d}_{"y" * 160}"\n' for j in range(1800))
+        (repo / 'src/solo.py').write_text(f'def solo():\n{solo_body}    return s_000\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+        base = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+        for i, rel in enumerate(comp_files):
+            imp = f'from src.mod_{i - 1:02d} import fn_{i - 1:02d}\n' if i > 0 else ''
+            body = ''.join(f'    k_{j:03d} = "new_{i:02d}_{j:03d}_{"x" * 72}"\n' for j in range(520))
+            ret = f'fn_{i - 1:02d}()' if i > 0 else 'k_000'
+            (repo / rel).write_text(f'{imp}def fn_{i:02d}():\n{body}    return {ret}\n', encoding='utf-8')
+        solo_new = ''.join(f'    s_{j:03d} = "new_{j:03d}_{"y" * 160}"\n' for j in range(1800))
+        (repo / 'src/solo.py').write_text(f'def solo():\n{solo_new}    return s_000\n', encoding='utf-8')
+
+        all_files = comp_files + ['src/solo.py']
+        (session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(base)}\n'
+            f'REV_ROOT={shlex.quote(str(repo))}\n'
+            'REV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        (session / 'files.txt').write_text('\n'.join(all_files) + '\n', encoding='utf-8')
+        (session / 'untracked.txt').write_text('', encoding='utf-8')
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 5)
+        ]
+        (session / 'roster.json').write_text(json.dumps({'seats': agy_seats}), encoding='utf-8')
+
+        cache = self.root / 'small-codex-cache.json'
+        cache.write_text(json.dumps({
+            'client_version': '0.0.0-test',
+            'models': [
+                {'slug': 'gpt-6-luna', 'visibility': 'list',
+                 'context_window': 300_000, 'effective_context_window_percent': 100,
+                 'supported_reasoning_levels': [{'effort': 'xhigh'}]},
+                {'slug': 'gpt-6-sol', 'visibility': 'list',
+                 'context_window': 300_000, 'effective_context_window_percent': 100,
+                 'supported_reasoning_levels': [{'effort': 'xhigh'}]},
+            ],
+        }), encoding='utf-8')
+        env = dict(
+            self.clean_env,
+            REV_PATCH_CHUNKS='auto',
+            REV_SOURCE_CONTEXT='0',
+            REVIEW_COUNCIL_CODEX_MODELS_CACHE=str(cache),
+        )
+        prep = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare',
+             str(session), '1', '--phase', 'discovery'],
+            env=env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(prep.returncode, 0, prep.stdout + prep.stderr)
+        ev = load('rev_evidence_share_floor', SCRIPTS / 'rev-evidence.py')
+        manifest_path = session / 'r1-evidence.manifest.json'
+        manifest = ev.expand_manifest(json.loads(manifest_path.read_text(encoding='utf-8')))
+        self.assertIn('shares', manifest)
+        ev.validated_manifest(manifest_path, fresh=True)
+
+        # If owner itself has only the small 165k budget, indivisible component overflow still refuses.
+        codex_session = self.root / 'codex-small-session'
+        codex_session.mkdir(parents=True, exist_ok=True)
+        for name in ('scope.env', 'files.txt', 'untracked.txt'):
+            (codex_session / name).write_text((session / name).read_text(encoding='utf-8'), encoding='utf-8')
+        codex_seats = [
+            {'seat': f'codex-{i}', 'lab': 'openai', 'adapter': 'codex',
+             'model': 'gpt-6-luna', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 5)
+        ]
+        (codex_session / 'roster.json').write_text(json.dumps({'seats': codex_seats}), encoding='utf-8')
+        env_codex = dict(env, REVIEW_COUNCIL_HOST='codex')
+        prep_small = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare',
+             str(codex_session), '1', '--phase', 'discovery'],
+            env=env_codex, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertNotEqual(prep_small.returncode, 0)
+        self.assertIn('cannot be split', prep_small.stderr)
+
+        # Finding 1 regression: a single indivisible component whose chunk cost exceeds share_capacity(550k)
+        # due to packet reserve yet whose unsplit projected total <= 550k must succeed without split refusal.
+        single_repo = self.root / 'agy-single-fit-repo'
+        single_session = self.root / 'agy-single-fit-session'
+        single_session.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(single_repo)
+        (single_repo / 'src').mkdir()
+        big_old = ''.join(f'    v_{j:04d} = "old_{j:04d}_{"a" * 165}"\n' for j in range(2800))
+        (single_repo / 'src/big.py').write_text(f'def big():\n{big_old}    return v_0000\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(single_repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(single_repo), 'commit', '-qm', 'base'], check=True)
+        sbase = subprocess.run(
+            ['git', '-C', str(single_repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        big_new = ''.join(f'    v_{j:04d} = "new_{j:04d}_{"a" * 165}"\n' for j in range(2800))
+        (single_repo / 'src/big.py').write_text(f'def big():\n{big_new}    return v_0000\n', encoding='utf-8')
+        (single_session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(sbase)}\n'
+            f'REV_ROOT={shlex.quote(str(single_repo))}\n'
+            'REV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        (single_session / 'files.txt').write_text('src/big.py\n', encoding='utf-8')
+        (single_session / 'untracked.txt').write_text('', encoding='utf-8')
+        (single_session / 'roster.json').write_text(json.dumps({'seats': agy_seats}), encoding='utf-8')
+        prep_single = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare',
+             str(single_session), '1', '--phase', 'discovery'],
+            env=env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(prep_single.returncode, 0, prep_single.stdout + prep_single.stderr)
+        single_man = ev.expand_manifest(json.loads((single_session / 'r1-evidence.manifest.json').read_text(encoding='utf-8')))
+        self.assertNotIn('shares', single_man)
+        self.assertLessEqual(single_man['task_capacity']['seats']['agy-1']['projected_context_tokens'], 550_000)
+
+    def test_agy_actual_patch_chunk_sizes_accounts_for_short_line_and_visible_limits(self):
+        ev = load('rev_evidence_actual_chunks', SCRIPTS / 'rev-evidence.py')
+        # 1200 9-byte lines = 10.8 KiB raw (2 naive 8 KiB chunks), while +8 prefix reserve pushes
+        # visible bytes to 20.4 KiB (> 16 KiB -> 3 actual chunks).
+        short_diff = (''.join(f'+x{i:04d}=1\n' for i in range(1200))).encode('utf-8')
+        raw_limit, visible_limit = ev.patch_chunk_limits('agy')
+        naive = ev.patch_chunk_sizes(len(short_diff), raw_limit)
+        actual = ev.actual_patch_chunk_sizes(short_diff, raw_limit, visible_limit)
+        self.assertGreater(len(actual), len(naive))
+        self.assertGreater(
+            ev.actual_patch_read_tokens(short_diff, raw_limit, visible_limit),
+            sum(ev.context_budget.read_tokens(chunk, 'patch') for chunk in naive),
+        )
+        comp = [{'id': 'c1', 'files': ['src/a.py']}]
+        packet = {'required_source_ranges': [], 'shards': []}
+        costs = ev.component_context_costs(comp, {'src/a.py': short_diff}, packet, raw_limit, visible_limit)
+        self.assertEqual(costs['c1'], ev.actual_patch_read_tokens(short_diff, raw_limit, visible_limit))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -4853,16 +4853,34 @@ def patch_chunk_sizes(size, raw_limit=PATCH_CHUNK_RAW_LIMIT):
     return [raw_limit] * full + ([rest] if rest else [])
 
 
-def component_context_costs(components, patches, packet, raw_limit=PATCH_CHUNK_RAW_LIMIT):
+def actual_patch_chunk_sizes(raw, raw_limit=PATCH_CHUNK_RAW_LIMIT,
+                             visible_limit=PATCH_CHUNK_VISIBLE_LIMIT):
+    """Exact byte sizes `partition_patch_chunks` will emit for `raw`, falling back to `patch_chunk_sizes`."""
+    if not raw:
+        return []
+    try:
+        chunks = partition_patch_chunks(raw, raw_limit=raw_limit, visible_limit=visible_limit)
+    except (UnicodeDecodeError, ValueError):
+        return patch_chunk_sizes(len(raw), raw_limit)
+    return [chunk['bytes'] for chunk in chunks]
+
+
+def actual_patch_read_tokens(raw, raw_limit=PATCH_CHUNK_RAW_LIMIT,
+                             visible_limit=PATCH_CHUNK_VISIBLE_LIMIT):
+    return sum(
+        context_budget.read_tokens(chunk, 'patch')
+        for chunk in actual_patch_chunk_sizes(raw, raw_limit, visible_limit))
+
+
+def component_context_costs(components, patches, packet, raw_limit=PATCH_CHUNK_RAW_LIMIT,
+                            visible_limit=PATCH_CHUNK_VISIBLE_LIMIT):
     """Tokens each component adds to a seat that holds it: its patch reads and the required source
     segments that prove it, shared among the components of a range. Source packets are not
     attributed: every share has its own, which the caller reserves."""
     cost = {component['id']: 0.0 for component in components}
     for component in components:
-        size = sum(len(patches[path]) for path in component['files'])
-        cost[component['id']] += sum(
-            context_budget.read_tokens(chunk, 'patch')
-            for chunk in patch_chunk_sizes(size, raw_limit))
+        body = b''.join(patches[path] for path in sorted(component['files']))
+        cost[component['id']] += actual_patch_read_tokens(body, raw_limit, visible_limit)
     for row in packet['required_source_ranges']:
         segments = sum(context_budget.read_tokens(segment['raw_bytes'], 'segment')
                        for segment in row['segments'])
@@ -4946,10 +4964,9 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
         shares = [{'components': [component['id'] for component in group],
                    'paths': sorted(path for component in group for path in component['files'])}
                   for group in groups.values()]
-        raw_limit, _ = patch_chunk_limits(scope['adapter'])
+        raw_limit, visible_limit = patch_chunk_limits(scope['adapter'])
         mechanical = sorted(
-            (path, sum(context_budget.read_tokens(chunk, 'patch')
-                       for chunk in patch_chunk_sizes(len(patch), raw_limit)))
+            (path, actual_patch_read_tokens(patch, raw_limit, visible_limit))
             for path, patch in patches.items() if categories[path] != 'semantic')
         capacity = budget - context_budget.fixed_context_tokens(instruction_bytes)
         shares.extend({'components': [], 'paths': sorted(paths)} for _, paths in
@@ -4977,27 +4994,35 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
             weights = specialist_costs()
             paths = {seat: [path for component in group for path in component['files']]
                      for seat, group in groups.items()}
+            chunk_raw_limit, chunk_visible_limit = patch_chunk_limits(scope.get('adapter'))
             mechanical = (path for path in patches if categories[path] != 'semantic')
             for path in sorted(mechanical, key=lambda name: (-len(patches[name]), name)):
                 seat = min(groups, key=lambda name: (weights[name], name))
                 paths[seat].append(path)
-                weights[seat] += sum(context_budget.read_tokens(chunk, 'patch')
-                                     for chunk in patch_chunk_sizes(len(patches[path]),
-                                                                   PATCH_CHUNK_RAW_LIMIT))
+                weights[seat] += actual_patch_read_tokens(
+                    patches[path], chunk_raw_limit, chunk_visible_limit)
             return [{'components': [component['id'] for component in group],
                      'paths': sorted(paths[seat])} for seat, group in groups.items()], budget
     percent = 100 + context_budget.PROJECTION_HEADROOM_PERCENT
     shard_limit = source_context_limit(scope.get('adapter'))
-    chunk_raw_limit, _ = patch_chunk_limits(scope.get('adapter'))
+    chunk_raw_limit, chunk_visible_limit = patch_chunk_limits(scope.get('adapter'))
     # Each share is an integration seat with up to three full source packets of its own.
     packets = 3 * context_budget.read_tokens(shard_limit, 'packet')
-    capacity = budget * 100 / percent - context_budget.fixed_context_tokens(instruction_bytes) - packets
-    costs = component_context_costs(components, patches, packet, chunk_raw_limit)
+
+    def share_capacity(target_budget):
+        return target_budget * 100 / percent - context_budget.fixed_context_tokens(instruction_bytes) - packets
+
+    costs = component_context_costs(components, patches, packet, chunk_raw_limit, chunk_visible_limit)
     mechanical = sorted(
-        (path, sum(context_budget.read_tokens(chunk, 'patch')
-                   for chunk in patch_chunk_sizes(len(patch), chunk_raw_limit)))
+        (path, actual_patch_read_tokens(patch, chunk_raw_limit, chunk_visible_limit))
         for path, patch in patches.items() if categories[path] != 'semantic')
-    packed = pack_capacity_shares(components, costs, mechanical, capacity)
+    packed = pack_capacity_shares(components, costs, mechanical, share_capacity(budget))
+    if isinstance(packed, dict) and budget < owner_budget:
+        # Preserve owner-budget capacity when a component outgrows a smaller replacement-chain floor.
+        budget = owner_budget
+        if projected <= budget:
+            return None, None
+        packed = pack_capacity_shares(components, costs, mechanical, share_capacity(budget))
     if isinstance(packed, dict):
         context_capacity_refusal(owner, projected, budget, packed['files'],
                                  math.ceil(costs[packed['id']]))
@@ -9682,10 +9707,13 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         patch_sets, patch_chunk_artifacts = patch_sets_for(scopes, patch_bodies, prefix, chunk_mode)
         data['assignments'] = scopes
 
-    def context_overflows(task_capacity, budgets):
+    def context_overflows(task_capacity, budgets, seat_budgets=None):
         for seat, assignment in scopes.items():
             share_of = assignment.get('share_of')
             budget = share_budgets[share_of] if share_of in share_budgets else budgets[seat]
+            seat_budget = None if seat_budgets is None else seat_budgets.get(seat)
+            if share_of in share_budgets and seat_budget is not None:
+                budget = max(budget, seat_budget) if budget is not None else seat_budget
             if budget is None:
                 continue
             projected = task_capacity['seats'][seat].get('projected_context_tokens')
@@ -9700,15 +9728,20 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
 
     def split_overflows(overflows):
         by_logical = {}
-        for seat, _, _ in overflows:
+        for seat, projected, _ in overflows:
             assignment = scopes[seat]
             logical = assignment.get('share_of', seat)
             paths = (assignment.get('share_paths') or (sorted(patch_map) if assignment['full_state']
                      else sorted(seat_assigned_files(assignment, components))))
             parts = bisect_capacity_paths(paths, components, patch_map)
             if parts is None:
+                seat_budget = context_budgets.get(seat)
+                if seat_budget is not None and projected <= seat_budget:
+                    continue
                 return False
             by_logical.setdefault(logical, {})[tuple(paths)] = parts
+        if not by_logical:
+            return False
         for logical, replacements in by_logical.items():
             current = shares.get(logical)
             if current is None:
@@ -9794,7 +9827,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
         raise ValueError(capacity_failures[0])
     enforced_budgets = (context_budgets if source_context_enabled and (
         compact or args.phase in ('discovery', 'risk', 'verification')) else dict.fromkeys(scopes))
-    for seat, projected, budget in context_overflows(task_capacity, enforced_budgets):
+    for seat, projected, budget in context_overflows(
+            task_capacity, enforced_budgets, seat_budgets=context_budgets):
         assignment = scopes[seat]
         paths = assignment.get('share_paths') or sorted(seat_assigned_files(assignment, components))
         context_capacity_refusal(seat, projected, budget, paths,
