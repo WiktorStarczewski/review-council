@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.10
+
+- Fall back from `chain_context_floor` to `owner_budget` in `split_full_state_owner` when an indivisible connected component exceeds a smaller replacement-chain model's budget yet fits the owning seat's own context budget, and preserve that seat-budget floor during final share overflow enforcement.
+- Size semantic components and mechanical patches in `split_full_state_owner` using `partition_patch_chunks` (`raw_limit`, `visible_limit`, and `PATCH_CHUNK_LINE_LIMIT`) so packed shares cannot overflow at final capacity validation due to line-bounded or prefix-reserved chunk splits.
+
 ## 0.11.9
 
 - Scale the repository read and refutation budget by 12× (`144`/`192` mandatory reads; `192`/`240` expansion calls) for Antigravity (`agy`) `hydrogen` and `neon` models so 100-line `run_command` reads achieve parity with Codex Luna on large diffs.
