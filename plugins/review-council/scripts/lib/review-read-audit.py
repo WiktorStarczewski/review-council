@@ -5030,12 +5030,21 @@ def assess(args, blocked, progress=None):
             failures.append(violation('invalid-plan-evidence', args.adapter))
     if manifest is None:
         budget_model = roster_model_for_seat(session, getattr(args, 'seat', None))
+        receipted_expansion_limit = None
+    else:
+        receipted_expansion_limit = (
+            manifest.get('task_capacity', {}).get('seats', {}).get(seat, {})
+            .get('repository_expansion_call_limit')
+        )
     expansion_calls = [
         call_id for call_id, (name, data, _) in calls.items()
         if repository_expansion_call(name, data, root, session)
     ]
-    expansion_limit = repository_expansion_call_limit_for_seat(
-        budget_source_required, budget_source_target, budget_model)
+    expansion_limit = (
+        receipted_expansion_limit if type(receipted_expansion_limit) is int
+        else repository_expansion_call_limit_for_seat(
+            budget_source_required, budget_source_target, budget_model)
+    )
     if len(expansion_calls) > expansion_limit:
         failures.append(violation('repository-expansion-call-limit', args.adapter))
     result_path = None

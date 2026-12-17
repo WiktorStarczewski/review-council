@@ -2676,6 +2676,230 @@ else:
         finally:
             symlink_ancestor.unlink()
 
+    def test_agy_repository_read_budget_multiplier_and_codex_turn_limit(self):
+        limits = load('review_limits_agy_budget', LIB / 'review_limits.py')
+        for slug in ('gemini-4-hydrogen-xhigh', 'gemini-4-neon-high', 'google/gemini-4.5-hydrogen-max'):
+            self.assertEqual(limits.repository_read_budget_multiplier_for_model(slug), 12, slug)
+            self.assertEqual(limits.repository_refutation_call_reserve_for_model(slug), 48, slug)
+            self.assertEqual(limits.repository_expansion_call_limit_for_seat(True, {'path': 'a.py'}, slug), 192, slug)
+            self.assertEqual(limits.mandatory_repository_read_limit_for_seat(True, {'path': 'a.py'}, slug), 144, slug)
+            self.assertEqual(limits.repository_expansion_call_limit_for_seat(True, None, slug), 240, slug)
+            self.assertEqual(limits.mandatory_repository_read_limit_for_seat(True, None, slug), 192, slug)
+            self.assertEqual(limits.codex_review_turn_call_limit_for_model(slug), 2, slug)
+
+        for slug in ('gpt-6-luna', 'luna'):
+            self.assertEqual(limits.repository_read_budget_multiplier_for_model(slug), 6, slug)
+            self.assertEqual(limits.codex_review_turn_call_limit_for_model(slug), 6, slug)
+
+        for slug in ('gpt-6-sol', 'claude-opus-4', None):
+            self.assertEqual(limits.repository_read_budget_multiplier_for_model(slug), 1, slug)
+            self.assertEqual(limits.codex_review_turn_call_limit_for_model(slug), 2, slug)
+
+    def test_agy_large_no_context_scope_prepares_and_audits_up_to_scaled_limit(self):
+        repo = self.root / 'large-agy-repo'
+        session = self.root / 'large-agy-session'
+        (repo / 'src').mkdir(parents=True)
+        (repo / 'tests').mkdir(parents=True)
+        session.mkdir()
+        self._init_git_repo(repo)
+
+        module_count = 25
+        (repo / 'src/lib.py').write_text('def core():\n    return "old"\n', encoding='utf-8')
+        for m in range(module_count):
+            (repo / f'tests/test_mod_{m:02d}.py').write_text(
+                f'from src.lib import core\n\ndef test_mod_{m:02d}():\n    assert core() == "old"\n',
+                encoding='utf-8',
+            )
+        subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+        base = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+        files_changed = ['src/lib.py']
+        (repo / 'src/lib.py').write_text('def core():\n    return "new"\n', encoding='utf-8')
+        for m in range(module_count):
+            rel = f'tests/test_mod_{m:02d}.py'
+            files_changed.append(rel)
+            (repo / rel).write_text(
+                f'from src.lib import core\n\ndef test_mod_{m:02d}():\n    assert core() == "new"\n',
+                encoding='utf-8',
+            )
+
+        (session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(base)}\nREV_ROOT={shlex.quote(str(repo))}\nREV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        (session / 'files.txt').write_text(''.join(f'{f}\n' for f in files_changed), encoding='utf-8')
+        (session / 'untracked.txt').write_text('', encoding='utf-8')
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        (session / 'roster.json').write_text(json.dumps({'seats': agy_seats}), encoding='utf-8')
+
+        env = dict(self.clean_env, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='0')
+        prep = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'rev-evidence.py'), 'prepare',
+             str(session), '1', '--phase', 'discovery', '--full-seat', 'agy-1'],
+            env=env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(prep.returncode, 0, prep.stdout + prep.stderr)
+
+        ev = load('rev_evidence_agy_large', SCRIPTS / 'rev-evidence.py')
+        manifest_path = session / 'r1-evidence.manifest.json'
+        manifest = ev.expand_manifest(json.loads(manifest_path.read_text(encoding='utf-8')))
+        seat_cap = manifest['task_capacity']['seats']['agy-1']
+        self.assertGreater(seat_cap['mandatory_repository_reads'], 16)
+        self.assertEqual(seat_cap['mandatory_repository_read_limit'], 192)
+        self.assertEqual(seat_cap['repository_expansion_call_limit'], 240)
+        self.assertEqual(seat_cap['repository_refutation_call_reserve'], 48)
+        ev.validated_manifest(manifest_path, fresh=True)
+
+        prompt_res = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check scaled limit',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(prompt_res.returncode, 0, prompt_res.stdout + prompt_res.stderr)
+        prompt_path = Path(prompt_res.stdout.strip().splitlines()[-1])
+        self.assertIn('240 total; finish required reads by call 192', prompt_path.read_text(encoding='utf-8'))
+
+        # Verify read audit accepts up to 240 expansion calls and rejects call 241.
+        rra = load('review_read_audit_agy_scaled', LIB / 'review-read-audit.py')
+        pre_cmds, idx_cmds, _ = self._build_seat_read_commands(session, manifest, 'agy-1')
+        sed_cmd = "sed -n '1,10p' 'tests/test_mod_00.py'"
+        sed_out = subprocess.run(
+            sed_cmd, shell=True, cwd=repo, capture_output=True, text=True, check=True,
+        ).stdout
+        ok_step = (sed_cmd, 0, sed_out, False)
+        result_file = self.root / 'large-agy-result.json'
+        result_file.write_text('{"summary":"No actionable issues found.","findings":[]}\n', encoding='utf-8')
+        doc_ok, codes_ok = self._audit_agy_steps(
+            rra, 'scaled-ok', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + idx_cmds + [ok_step] * 240,
+        )
+        self.assertEqual(doc_ok['status'], 'valid', doc_ok)
+        self.assertNotIn('repository-expansion-call-limit', codes_ok)
+        _, codes_over = self._audit_agy_steps(
+            rra, 'scaled-over', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + idx_cmds + [ok_step] * 241,
+        )
+        self.assertIn('repository-expansion-call-limit', codes_over)
+
+    def test_agy_legacy_unscaled_manifest_validation_and_audit_compat(self):
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 4)
+        ]
+        ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
+            'agy-legacy-1x', agy_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+        )
+        legacy = json.loads(manifest_path.read_text(encoding='utf-8'))
+        for seat_name in ('agy-1', 'agy-2', 'agy-3'):
+            seat_row = legacy['task_capacity']['seats'][seat_name]
+            seat_row['repository_refutation_call_reserve'] = 4
+            seat_row['repository_expansion_call_limit'] = 16 if seat_row['repository_source_target'] is not None else 20
+            seat_row['mandatory_repository_read_limit'] = seat_row['repository_expansion_call_limit'] - 4
+            seat_row['repository_refutation_turns'] = 4
+            seat_row['projected_turns'] -= 44
+        manifest_path.write_text(json.dumps(legacy), encoding='utf-8')
+        ev.validated_manifest(manifest_path, fresh=False)
+
+        prompt_res = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1', 'agy-1',
+             manifest['assignments']['agy-1']['bundle'], 'check legacy limit',
+             '--evidence', str(manifest_path)],
+            env=env, capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(prompt_res.returncode, 0, prompt_res.stdout + prompt_res.stderr)
+        prompt_path = Path(prompt_res.stdout.strip().splitlines()[-1])
+        legacy_exp = legacy['task_capacity']['seats']['agy-1']['repository_expansion_call_limit']
+        rra = load('review_read_audit_agy_legacy_1x', LIB / 'review-read-audit.py')
+        pre_cmds, idx_cmds, post_cmds = self._build_seat_read_commands(session, manifest, 'agy-1')
+        sed_cmd = "sed -n '1,10p' 'src/lib.py'"
+        sed_out = subprocess.run(
+            sed_cmd, shell=True, cwd=repo, capture_output=True, text=True, check=True,
+        ).stdout
+        ok_step = (sed_cmd, 0, sed_out, False)
+        result_file = self.root / 'legacy-agy-result.json'
+        result_file.write_text('{"summary":"No actionable issues found.","findings":[]}\n', encoding='utf-8')
+        doc_ok, codes_ok = self._audit_agy_steps(
+            rra, 'legacy-ok', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + idx_cmds + post_cmds + [ok_step] * (legacy_exp - len(post_cmds)),
+        )
+        self.assertEqual(doc_ok['status'], 'valid', doc_ok)
+        self.assertNotIn('repository-expansion-call-limit', codes_ok)
+        _, codes_over = self._audit_agy_steps(
+            rra, 'legacy-over', repo, session, prompt_path, 'agy-1', result_file,
+            pre_cmds + idx_cmds + post_cmds + [ok_step] * (legacy_exp - len(post_cmds) + 1),
+        )
+        self.assertIn('repository-expansion-call-limit', codes_over)
+
+        tampered = json.loads(manifest_path.read_text(encoding='utf-8'))
+        tampered['task_capacity']['seats']['agy-1']['mandatory_repository_read_limit'] += 1
+        manifest_path.write_text(json.dumps(tampered), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            ev.validated_manifest(manifest_path, fresh=False)
+
+    def test_mixed_agy_and_luna_manifest_and_legacy_compat(self):
+        mixed_seats = [
+            {'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+            {'seat': 'luna-1', 'lab': 'openai', 'adapter': 'codex',
+             'model': 'gpt-6-luna', 'effort': 'xhigh', 'extra': False},
+            {'seat': 'agy-2', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-neon-xhigh', 'effort': 'xhigh', 'extra': False},
+        ]
+        ev, _repo, _session, manifest_path, manifest, _env = self._prepare_evidence_fixture(
+            'agy-mixed-luna', mixed_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
+        )
+        ev.validated_manifest(manifest_path, fresh=True)
+        seats_cap = manifest['task_capacity']['seats']
+        self.assertEqual(seats_cap['agy-1']['repository_refutation_call_reserve'], 48)
+        self.assertEqual(
+            seats_cap['agy-1']['repository_expansion_call_limit'],
+            192 if seats_cap['agy-1']['repository_source_target'] is not None else 240,
+        )
+        self.assertEqual(seats_cap['agy-2']['repository_refutation_call_reserve'], 48)
+        self.assertEqual(
+            seats_cap['agy-2']['repository_expansion_call_limit'],
+            192 if seats_cap['agy-2']['repository_source_target'] is not None else 240,
+        )
+        self.assertEqual(seats_cap['luna-1']['repository_refutation_call_reserve'], 24)
+        self.assertEqual(
+            seats_cap['luna-1']['repository_expansion_call_limit'],
+            96 if seats_cap['luna-1']['repository_source_target'] is not None else 120,
+        )
+
+        # Rewrite only agy seats to legacy 1x budgets; luna-1 stays 6x.
+        legacy = json.loads(manifest_path.read_text(encoding='utf-8'))
+        for seat_name in ('agy-1', 'agy-2'):
+            seat_row = legacy['task_capacity']['seats'][seat_name]
+            seat_row['repository_refutation_call_reserve'] = 4
+            seat_row['repository_expansion_call_limit'] = 16 if seat_row['repository_source_target'] is not None else 20
+            seat_row['mandatory_repository_read_limit'] = seat_row['repository_expansion_call_limit'] - 4
+            seat_row['repository_refutation_turns'] = 4
+            seat_row['projected_turns'] -= 44
+        manifest_path.write_text(json.dumps(legacy), encoding='utf-8')
+        ev.validated_manifest(manifest_path, fresh=False)
+
+        tampered_luna = json.loads(manifest_path.read_text(encoding='utf-8'))
+        tampered_luna['task_capacity']['seats']['luna-1']['repository_refutation_call_reserve'] = 4
+        manifest_path.write_text(json.dumps(tampered_luna), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            ev.validated_manifest(manifest_path, fresh=False)
+
+        tampered_agy = json.loads(manifest_path.read_text(encoding='utf-8'))
+        tampered_agy['task_capacity']['seats']['agy-1']['mandatory_repository_read_limit'] += 1
+        manifest_path.write_text(json.dumps(tampered_agy), encoding='utf-8')
+        with self.assertRaises(ValueError):
+            ev.validated_manifest(manifest_path, fresh=False)
+
 
 if __name__ == '__main__':
     unittest.main()

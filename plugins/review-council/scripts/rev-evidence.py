@@ -35,6 +35,7 @@ from review_limits import (AGY_SOURCE_READ_LINES, CLAUDE_MAX_TURNS,
                            PROVIDER_TURN_RESERVE, READ_LINES,
                            REPOSITORY_EXPANSION_CALL_LIMIT,
                            REPOSITORY_REFUTATION_CALL_RESERVE,
+                           is_agy_model,
                            mandatory_repository_read_limit_for_seat,
                            repository_expansion_call_limit_for_seat,
                            repository_refutation_call_reserve_for_model)
@@ -6454,6 +6455,7 @@ def patch_read_sizes(assignment, patch_set):
 
 def compile_task_capacity(assignments, patch_sets, context, plan_clusters=None,
                           evidence=None, components=None, model_budgets=True,
+                          agy_model_budgets=True,
                           context_budgets=None, instruction_bytes=0):
     """The per-seat read and turn budget of every assignment. A `context_budgets` map, seat to the
     context tokens its model may fill (or None when unknown), also records each seat's projected
@@ -6499,11 +6501,15 @@ def compile_task_capacity(assignments, patch_sets, context, plan_clusters=None,
         else:
             direct_calls = 0
         if model_budgets:
+            budget_model = (
+                None if not agy_model_budgets and is_agy_model(assignment.get('model'))
+                else assignment.get('model')
+            )
             expansion_limit = repository_expansion_call_limit_for_seat(
                 packet.get('source_read_required', False), repository_target,
-                assignment.get('model'))
+                budget_model)
             refutation_reserve = repository_refutation_call_reserve_for_model(
-                assignment.get('model'))
+                budget_model)
             mandatory_limit = expansion_limit - refutation_reserve
         else:
             expansion_limit = REPOSITORY_EXPANSION_CALL_LIMIT
@@ -7147,6 +7153,25 @@ def validate_components(session, manifest, evidence):
         raise ValueError('invalid applicable repository instructions')
 
 
+def legacy_unscaled_agy_budgets(manifest):
+    stored_capacity = manifest.get('task_capacity')
+    if not isinstance(stored_capacity, dict) or stored_capacity.get('schema_version') != 2:
+        return False
+    stored_rows = stored_capacity.get('seats')
+    if not isinstance(stored_rows, dict):
+        return False
+    agy_seats = [
+        seat for seat, assignment in (manifest.get('assignments') or {}).items()
+        if is_agy_model(assignment.get('model'))
+    ]
+    return bool(agy_seats) and all(
+        isinstance(stored_rows.get(seat), dict)
+        and stored_rows[seat].get('repository_refutation_call_reserve')
+        == REPOSITORY_REFUTATION_CALL_RESERVE
+        for seat in agy_seats
+    )
+
+
 def validate_source_context(session, manifest, evidence):
     context = manifest.get('source_context')
     if expand_source_context(evidence.get('source_context')) != context or not isinstance(context, dict):
@@ -7195,6 +7220,7 @@ def validate_source_context(session, manifest, evidence):
         hunk_by_path.setdefault(hunk['path'], []).append(hunk['sha256'])
     seen_ranges = {}
     binding_cache = {}
+    legacy_unscaled_agy = legacy_unscaled_agy_budgets(manifest)
     for seat, assignment in assigned.items():
         packet = context['seats'].get(seat)
         # mandatory_source_windows is optional, so a manifest written before it existed
@@ -7207,9 +7233,13 @@ def validate_source_context(session, manifest, evidence):
             windows = packet['mandatory_source_windows']
             capacity = manifest.get('task_capacity', {})
             capacity_row = capacity.get('seats', {}).get(seat, {})
+            budget_model = (
+                None if legacy_unscaled_agy and is_agy_model(assignment.get('model'))
+                else assignment.get('model')
+            )
             mandatory_limit = (mandatory_repository_read_limit_for_seat(
                 packet['source_read_required'], capacity_row.get('repository_source_target'),
-                assignment.get('model')) if capacity.get('schema_version') == 2
+                budget_model) if capacity.get('schema_version') == 2
                 else MANDATORY_REPOSITORY_READ_LIMIT)
             if not isinstance(windows, list) or len(windows) > mandatory_limit:
                 raise ValueError('invalid mandatory source windows: ' + seat)
@@ -8291,7 +8321,9 @@ def _validated_manifest(path, fresh, seen, offline, replay_plan_searches):
         manifest['plan']['clusters'] if phase == 'plan' else None,
         None if phase == 'plan' else evidence,
         None if phase == 'plan' else manifest['components'],
-        model_budgets=model_budgets, context_budgets=context_budgets,
+        model_budgets=model_budgets,
+        agy_model_budgets=not legacy_unscaled_agy_budgets(manifest),
+        context_budgets=context_budgets,
         instruction_bytes=capacity_instruction_bytes)
     if manifest.get('task_capacity') != expected_capacity:
         raise ValueError('invalid task capacity contract')
