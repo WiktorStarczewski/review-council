@@ -6309,8 +6309,10 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
                     # Plan sites stay a hard refusal: their windows are still mandatory.
                     if interface_reason in row['reasons']:
                         raise ValueError('required partition interface cannot be represented: ' + row['path']) from error
-                    if (plan_clusters is not None or mandatory_reasons.intersection(row['reasons'])
-                            or str(error) != 'required source line exceeds visible segment limit'):
+                    if (plan_clusters is not None
+                            or str(error) != 'required source line exceeds visible segment limit'
+                            or (mandatory_reasons.intersection(row['reasons'])
+                                and is_source_file(row['path']))):
                         raise
                 else:
                     required_ranges.append(required)
@@ -6367,7 +6369,15 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         retained = []
         for index, row in enumerate(omitted_source_ranges):
             if index in promoted_indices:
-                required = promotion(index, row)
+                try:
+                    required = promotion(index, row)
+                except ValueError as error:
+                    if (plan_clusters is not None
+                            or interface_reason in row['reasons']
+                            or str(error) != 'required source line exceeds visible segment limit'
+                            or is_source_file(row['path'])):
+                        raise
+                    continue
                 required_ranges.append(required)
                 delivered.append(required)
             else:

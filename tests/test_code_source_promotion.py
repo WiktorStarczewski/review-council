@@ -750,6 +750,62 @@ class CodeSourcePromotionTests(unittest.TestCase):
         self.assertIn(('lib/history.ts', 8, 10, 'current'), ranges)
         self.assertEqual(owners[('lib/history.ts', 'current')], {'src/active.ts'})
 
+    def test_unsegmentable_non_source_fixture_drops_from_source_context(self):
+        evidence = load_evidence()
+        fixture_path = 'tests/fixtures/syncTransactions.testnet.json'
+        test_path = 'tests/feature.test.ts'
+        assignment = {'adapter': 'agy', 'full_state': True}
+        components = [{'id': 'comp', 'files': [fixture_path, test_path]}]
+        facts = {
+            'snapshot_tree': 'current',
+            'hunks': [
+                {'path': fixture_path, 'kind': 'modify', 'changed_lines': [1]},
+                {'path': test_path, 'kind': 'modify', 'changed_lines': [2]},
+            ],
+        }
+        ranges, _ = evidence.code_proof_obligations(
+            assignment, components, facts, {}, with_tree=True)
+        self.assertIn((fixture_path, 1, 1, 'current'), ranges)
+        self.assertIn((test_path, 2, 2, 'current'), ranges)
+
+        fixture = self.fixture()
+        fixture.write('src/feature.ts', 'export function runFeature() { return 1; }\n')
+        fixture.write(test_path, 'import { runFeature } from "../src/feature";\nexport const ok = runFeature();\n')
+        fixture.write(fixture_path, '{"items":[]}\n')
+        fixture.freeze()
+        fixture.write('src/feature.ts', 'export function runFeature() { return 2; }\n')
+        fixture.write(test_path, 'import { runFeature } from "../src/feature";\nexport const ok = runFeature() === 2;\n')
+        fixture.write(fixture_path, '{"items":["' + ('x' * 25000) + '"]}\n')
+        agy_seats = [
+            {'seat': seat, 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for seat in ('sol', 'second', 'third', 'fourth')
+        ]
+        (fixture.session / 'roster.json').write_text(json.dumps({'seats': agy_seats}))
+        fixture.env['REVIEW_COUNCIL_HOST'] = 'agy'
+        process = fixture.prepare()
+        self.assertEqual(process.returncode, 0, process.stderr)
+        manifest = evidence.expand_manifest(
+            json.loads((fixture.session / 'r1-evidence.manifest.json').read_text()))
+        context = manifest['source_context']['seats'][fixture.seat]
+        delivered = [row for shard in context['shards'] for row in shard['ranges']]
+        delivered += context['required_source_ranges']
+        self.assertTrue(evidence.source_target_covered(
+            {'path': test_path, 'line_start': 2, 'line_end': 2}, delivered))
+        self.assertFalse(any(row['path'] == fixture_path for row in context['required_source_ranges']))
+        evidence.validated_manifest(fixture.session / 'r1-evidence.manifest.json', fresh=True)
+
+        bad_source = self.fixture()
+        huge_test = 'tests/huge.test.ts'
+        bad_source.write(huge_test, 'export const a = 1;\n')
+        bad_source.freeze()
+        bad_source.write(huge_test, 'export const a = "' + ('y' * 25000) + '";\n')
+        (bad_source.session / 'roster.json').write_text(json.dumps({'seats': agy_seats}))
+        bad_source.env['REVIEW_COUNCIL_HOST'] = 'agy'
+        refused = bad_source.prepare()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('required source line exceeds visible segment limit', refused.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
