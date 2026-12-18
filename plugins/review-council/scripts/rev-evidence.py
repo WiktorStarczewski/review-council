@@ -2483,7 +2483,7 @@ def facts(repo, tree, hunks, categories, base_tree=None, entries_by_tree=None):
             lines = split_lf_text(raw.decode('utf-8'))
         except UnicodeDecodeError:
             continue
-        is_test = is_test_path(path)
+        is_test = is_test_path(path) and not is_non_code_test_fixture(path)
         related = Path(path).stem.replace('test_', '').replace('_test', '') in changed_stems
         code_file = is_source_file(path)
         imported_targets = set()
@@ -3591,6 +3591,28 @@ def is_source_file(path):
     return Path(path).suffix.lower() in {
         '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.rs', '.go',
         '.java', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx'}
+
+
+FIXTURE_DIRECTORY_NAMES = frozenset({
+    'fixtures', 'fixture', 'golden', 'goldens', '__snapshots__', 'snapshots',
+    'testdata', 'test-data',
+})
+NON_CODE_FIXTURE_EXTENSIONS = frozenset({
+    '.json', '.jsonc', '.jsonl', '.ndjson', '.yaml', '.yml', '.toml', '.xml',
+    '.csv', '.tsv', '.txt', '.md', '.rst', '.html', '.htm', '.svg', '.snap',
+    '.lock', '.har', '.pem', '.crt', '.cer', '.pub', '.hex', '.b64', '.base64',
+    '.log', '.env', '.ini', '.cfg', '.conf', '.properties', '.plist',
+})
+
+
+def is_non_code_test_fixture(path):
+    if not is_test_path(path) or is_source_file(path):
+        return False
+    parts = Path(path).parts
+    return (
+        any(part.lower() in FIXTURE_DIRECTORY_NAMES for part in parts[:-1])
+        or Path(path).suffix.lower() in NON_CODE_FIXTURE_EXTENSIONS
+    )
 
 
 def cross_file_symbols(path, lines, rows):
@@ -5511,7 +5533,7 @@ def code_proof_obligations(assignment, components, evidence, packet, snapshot=No
 
     for hunk in evidence.get('hunks') or []:
         path = hunk.get('path')
-        if path not in files or not is_test_path(path):
+        if path not in files or not is_test_path(path) or is_non_code_test_fixture(path):
             continue
         pending = sorted({line for line in hunk.get('changed_lines') or []
                           if type(line) is int and line >= 1})
@@ -5527,8 +5549,9 @@ def code_proof_obligations(assignment, components, evidence, packet, snapshot=No
         reasons = row.get('reasons') or []
         caller_names = [reason.split(':', 1)[1] for reason in reasons
                         if reason.startswith(('production-caller:', 'extra-caller:'))]
-        test_ids = [reason.split(':', 1)[1] for reason in reasons
-                    if reason.startswith(('related-test:', 'extra-test:'))]
+        test_ids = ([] if is_non_code_test_fixture(row['path']) else [
+            reason.split(':', 1)[1] for reason in reasons
+            if reason.startswith(('related-test:', 'extra-test:'))])
         if not caller_names and not test_ids:
             continue
         owner_paths = set()
@@ -6320,10 +6343,8 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
                     # Plan sites stay a hard refusal: their windows are still mandatory.
                     if interface_reason in row['reasons']:
                         raise ValueError('required partition interface cannot be represented: ' + row['path']) from error
-                    if (plan_clusters is not None
-                            or str(error) != 'required source line exceeds visible segment limit'
-                            or (mandatory_reasons.intersection(row['reasons'])
-                                and is_source_file(row['path']))):
+                    if (plan_clusters is not None or mandatory_reasons.intersection(row['reasons'])
+                            or str(error) != 'required source line exceeds visible segment limit'):
                         raise
                 else:
                     required_ranges.append(required)
@@ -6380,15 +6401,7 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         retained = []
         for index, row in enumerate(omitted_source_ranges):
             if index in promoted_indices:
-                try:
-                    required = promotion(index, row)
-                except ValueError as error:
-                    if (plan_clusters is not None
-                            or interface_reason in row['reasons']
-                            or str(error) != 'required source line exceeds visible segment limit'
-                            or is_source_file(row['path'])):
-                        raise
-                    continue
+                required = promotion(index, row)
                 required_ranges.append(required)
                 delivered.append(required)
             else:
@@ -10814,9 +10827,15 @@ def review_origin(args):
     after = repo.entries(receipt['snapshot_tree'])
     whole, changed = set(), {}
     for hunk in hunks:
+        if hunk['kind'] == 'opaque':
+            whole.add(hunk['path'])
+            continue
         body = repo.blob(after[hunk['path']]) if hunk['path'] in after else b''
+        if is_oversized_blob(body):
+            whole.add(hunk['path'])
+            continue
         total = len(split_lf_lines(body))
-        if hunk['kind'] == 'opaque' or total == 0:
+        if total == 0:
             whole.add(hunk['path'])
             continue
         # A deletion is anchored where it happened; clamp line 0 and EOF+1 to a surviving line.

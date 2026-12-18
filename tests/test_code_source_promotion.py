@@ -754,19 +754,31 @@ class CodeSourcePromotionTests(unittest.TestCase):
         evidence = load_evidence()
         fixture_path = 'tests/fixtures/syncTransactions.testnet.json'
         test_path = 'tests/feature.test.ts'
+        script_test_path = 'tests/helper.sh'
+        config_path = 'tsconfig.json'
         assignment = {'adapter': 'agy', 'full_state': True}
-        components = [{'id': 'comp', 'files': [fixture_path, test_path]}]
+        components = [{'id': 'comp', 'files': [fixture_path, test_path, script_test_path, 'src/consumer.ts']}]
         facts = {
             'snapshot_tree': 'current',
             'hunks': [
                 {'path': fixture_path, 'kind': 'modify', 'changed_lines': [1]},
                 {'path': test_path, 'kind': 'modify', 'changed_lines': [2]},
+                {'path': script_test_path, 'kind': 'modify', 'changed_lines': [2]},
             ],
+            'unresolved_imports': [{
+                'path': 'src/consumer.ts',
+                'line_start': 1,
+                'line_end': 1,
+                'candidate_symbols': [{'path': 'src/consumer.ts', 'line_start': 1, 'line_end': 1}],
+                'config_ranges': [{'path': config_path, 'line_start': 1, 'line_end': 1}],
+            }],
         }
         ranges, _ = evidence.code_proof_obligations(
             assignment, components, facts, {}, with_tree=True)
-        self.assertIn((fixture_path, 1, 1, 'current'), ranges)
+        self.assertFalse(any(row[0] == fixture_path for row in ranges))
         self.assertIn((test_path, 2, 2, 'current'), ranges)
+        self.assertIn((script_test_path, 2, 2, 'current'), ranges)
+        self.assertIn((config_path, 1, 1, 'current'), ranges)
 
         fixture = self.fixture()
         fixture.write('src/feature.ts', 'export function runFeature() { return 1; }\n')
@@ -793,7 +805,46 @@ class CodeSourcePromotionTests(unittest.TestCase):
         self.assertTrue(evidence.source_target_covered(
             {'path': test_path, 'line_start': 2, 'line_end': 2}, delivered))
         self.assertFalse(any(row['path'] == fixture_path for row in context['required_source_ranges']))
+        seat_capacity = manifest['task_capacity']['seats'][fixture.seat]
+        self.assertFalse(any(row['path'] == fixture_path for row in seat_capacity['mandatory_window_rows']))
+        self.assertEqual(
+            seat_capacity['mandatory_window_rows'],
+            [{'line_end': 1, 'line_start': 1, 'path': 'src/feature.ts'}],
+        )
+        self.assertEqual(
+            seat_capacity['repository_source_target'],
+            {'line_end': 1, 'line_start': 1, 'path': 'src/feature.ts'},
+        )
+        self.assertEqual(seat_capacity['mandatory_repository_reads'], 1)
+        self.assertEqual(evidence.capacity_refusal_rows(manifest['task_capacity']), [])
         evidence.validated_manifest(fixture.session / 'r1-evidence.manifest.json', fresh=True)
+
+        many_fixtures = self.fixture()
+        many_fixtures.write('src/feature.ts', 'export function runFeature() { return 1; }\n')
+        many_fixtures.write(test_path, 'import { runFeature } from "../src/feature";\nexport const ok = runFeature();\n')
+        for idx in range(15):
+            many_fixtures.write(f'tests/fixtures/f_{idx:02d}.json', '{"items":[]}\n')
+        many_fixtures.freeze()
+        many_fixtures.write('src/feature.ts', 'export function runFeature() { return 2; }\n')
+        many_fixtures.write(test_path, 'import { runFeature } from "../src/feature";\nexport const ok = runFeature() === 2;\n')
+        for idx in range(15):
+            many_fixtures.write(f'tests/fixtures/f_{idx:02d}.json', '{"items":["' + ('x' * 25000) + '"]}\n')
+        many_proc = many_fixtures.prepare()
+        self.assertEqual(many_proc.returncode, 0, many_proc.stderr)
+        many_manifest = evidence.expand_manifest(
+            json.loads((many_fixtures.session / 'r1-evidence.manifest.json').read_text()))
+        many_cap = many_manifest['task_capacity']['seats'][many_fixtures.seat]
+        self.assertEqual(
+            many_cap['mandatory_window_rows'],
+            [{'line_end': 1, 'line_start': 1, 'path': 'src/feature.ts'}],
+        )
+        self.assertEqual(
+            many_cap['repository_source_target'],
+            {'line_end': 1, 'line_start': 1, 'path': 'src/feature.ts'},
+        )
+        self.assertEqual(many_cap['mandatory_repository_reads'], 1)
+        self.assertEqual(evidence.capacity_refusal_rows(many_manifest['task_capacity']), [])
+        evidence.validated_manifest(many_fixtures.session / 'r1-evidence.manifest.json', fresh=True)
 
         bad_source = self.fixture()
         huge_test = 'tests/huge.test.ts'
@@ -805,6 +856,17 @@ class CodeSourcePromotionTests(unittest.TestCase):
         refused = bad_source.prepare()
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('required source line exceeds visible segment limit', refused.stderr)
+
+        bad_script = self.fixture()
+        huge_script = 'tests/huge_test.sh'
+        bad_script.write(huge_script, '#!/bin/sh\necho ok\n')
+        bad_script.freeze()
+        bad_script.write(huge_script, '#!/bin/sh\necho "' + ('y' * 25000) + '"\n')
+        (bad_script.session / 'roster.json').write_text(json.dumps({'seats': agy_seats}))
+        bad_script.env['REVIEW_COUNCIL_HOST'] = 'agy'
+        script_refused = bad_script.prepare()
+        self.assertNotEqual(script_refused.returncode, 0)
+        self.assertIn('required source line exceeds visible segment limit', script_refused.stderr)
 
 
 if __name__ == '__main__':

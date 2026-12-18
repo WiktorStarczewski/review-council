@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.11
+
+- Preserve binary detection on oversized Git blobs (`OVERSIZED_BINARY_BLOB`) via streaming UTF-8 and NUL inspection in `Repository.iter_blobs`, treat them as opaque in `plan_source_context`, and guard `review_origin` against opaque and oversized blobs.
+- Exclude non-code test fixtures (such as JSON/snapshot/golden fixtures under test directories) from mandatory `code_proof_obligations` so unsegmentable fixture lines drop cleanly without inflating `task_capacity` mandatory read counts, while keeping real test code in all languages and import config ranges mandatory.
+- Allow path-partitioned capacity shares (`partitioned_shares: true`) for oversized Antigravity (`agy`) verification panels under compact source proofs (`compact_proofs: true`), including single oversized connected components, and validate those share records in `validate_share_records`.
+
 ## 0.11.10
 
 - Fall back from `chain_context_floor` to `owner_budget` in `split_full_state_owner` when an indivisible connected component exceeds a smaller replacement-chain model's budget yet fits the owning seat's own context budget, and preserve that seat-budget floor during final share overflow enforcement.
