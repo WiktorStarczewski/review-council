@@ -3,6 +3,7 @@
 import argparse
 import ast
 from bisect import bisect_right
+import codecs
 from collections import Counter
 from contextlib import contextmanager, redirect_stdout, suppress
 from difflib import SequenceMatcher
@@ -93,7 +94,12 @@ PATCH_INDEX_HEADER = re.compile(
     rb'(diff --git [^\n]+\n(?:(?:old mode|new mode|new file mode|deleted file mode) [0-7]{6}\n)*)'
     rb'index ([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})( [0-7]{6})?\n')
 OVERSIZED_BLOB = object()
+OVERSIZED_BINARY_BLOB = object()
 OBJECT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+
+
+def is_oversized_blob(blob):
+    return blob is OVERSIZED_BLOB or blob is OVERSIZED_BINARY_BLOB
 OBJECT_QUERIES = {}
 ACTIVE_PLAN_SEARCHES = set()
 SOURCE_CONTEXT_RECONSTRUCTION_MEMO: dict[tuple[str, ...], dict] = {}
@@ -319,9 +325,17 @@ def validate_share_records(manifest):
     """Return the physical shares of each frozen logical assignment."""
     shares = manifest.get('shares')
     partitioned = manifest.get('partitioned_shares', False)
+    source_context = manifest.get('source_context')
+    assigned = manifest.get('assignments')
+    agy_compact_partition = (
+        isinstance(source_context, dict) and source_context.get('compact_proofs') is True
+        and isinstance(assigned, dict) and bool(assigned)
+        and all(isinstance(row, dict) and row.get('adapter') == 'agy' for row in assigned.values()))
     if ('partitioned_shares' in manifest and (partitioned is not True or not shares
             or manifest.get('phase') != 'verification'
-            or not manifest.get('source_context', {}).get('patch_backed_navigation_reused'))):
+            or not (isinstance(source_context, dict)
+                    and (source_context.get('patch_backed_navigation_reused') is True
+                         or agy_compact_partition)))):
         raise ValueError('invalid path-partitioned capacity shares')
     if shares is None:
         return {}
@@ -1492,7 +1506,7 @@ def contract_binding_from_inputs(session, inputs):
 def blob_is_binary(blob):
     if blob is None or blob is OVERSIZED_BLOB:
         return False
-    if b'\0' in blob:
+    if blob is OVERSIZED_BINARY_BLOB or b'\0' in blob:
         return True
     try:
         blob.decode('utf-8')
@@ -1512,7 +1526,7 @@ def binary_file_pointer(header, path, before, after):
     for label, blob in (('before', before), ('after', after)):
         if blob is None:
             rows.append(f'{label} absent'.encode())
-        elif blob is OVERSIZED_BLOB:
+        elif is_oversized_blob(blob):
             rows.append(f'{label} oversized'.encode())
         else:
             rows.append(f'{label} size {len(blob)}'.encode())
@@ -1863,16 +1877,34 @@ class Repository:
                 if len(fields) != 3 or fields[0].decode() != oid or fields[1] != b'blob':
                     raise ValueError('invalid batch blob response')
                 size = int(fields[2]); remaining = size; chunks = []
+                decoder = codecs.getincrementaldecoder('utf-8')()
+                saw_binary = False
                 while remaining:
                     chunk = process.stdout.read(min(remaining, 65536))
                     if not chunk:
                         raise ValueError('incomplete batch blob')
                     if max_bytes is None or size <= max_bytes:
                         chunks.append(chunk)
+                    elif not saw_binary:
+                        if b'\0' in chunk:
+                            saw_binary = True
+                        else:
+                            try:
+                                decoder.decode(chunk, final=False)
+                            except UnicodeDecodeError:
+                                saw_binary = True
                     remaining -= len(chunk)
                 if process.stdout.read(1) != b'\n':
                     raise ValueError('invalid batch blob terminator')
-                yield path, b''.join(chunks) if max_bytes is None or size <= max_bytes else OVERSIZED_BLOB
+                if max_bytes is None or size <= max_bytes:
+                    yield path, b''.join(chunks)
+                else:
+                    if not saw_binary:
+                        try:
+                            decoder.decode(b'', final=True)
+                        except UnicodeDecodeError:
+                            saw_binary = True
+                    yield path, OVERSIZED_BINARY_BLOB if saw_binary else OVERSIZED_BLOB
             process.stdin.close()
             if process.wait() != 0:
                 raise ValueError('batch blob reader failed')
@@ -1959,9 +1991,9 @@ class Repository:
             text = patch.decode('utf-8', errors='replace')
             matches = list(re.finditer(r'^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@[^\n]*\n', text, re.M))
             unsupported = (any(entry and (entry[0] not in ('100644', '100755')
-                                         or self.blob(entry) is OVERSIZED_BLOB
+                                         or is_oversized_blob(self.blob(entry))
                                          or b'\0' in self.blob(entry)) for entry in (left, right))
-                           or body is OVERSIZED_BLOB or (left and right and left[0] != right[0])
+                           or is_oversized_blob(body) or (left and right and left[0] != right[0])
                            or '\ufffd' in text)
             safe_empty = kind in ('add', 'delete') and body == b'' and not matches and not unsupported
             opaque = unsupported or not matches
@@ -2015,7 +2047,7 @@ class Repository:
 
 def classify(path, body, mode):
     parts = Path(path).parts; name = parts[-1]; lower = path.lower()
-    if mode not in ('100644', '100755') or body is OVERSIZED_BLOB or b'\0' in body:
+    if mode not in ('100644', '100755') or is_oversized_blob(body) or b'\0' in body:
         return 'semantic'
     try:
         text = body.decode('utf-8')
@@ -2202,7 +2234,7 @@ def facts(repo, tree, hunks, categories, base_tree=None, entries_by_tree=None):
         for path, raw in repo.iter_blobs(selected):
             if selected[path][0] not in ('100644', '100755'):
                 continue
-            if raw is OVERSIZED_BLOB or b'\0' in raw:
+            if is_oversized_blob(raw) or b'\0' in raw:
                 continue
             try:
                 texts[(path, blob_tree)] = split_lf_text(raw.decode('utf-8'))
@@ -2397,7 +2429,7 @@ def facts(repo, tree, hunks, categories, base_tree=None, entries_by_tree=None):
         if path not in wildcard_lines_cache:
             entry = entries.get(path)
             raw = repo.blob(entry) if entry is not None else OVERSIZED_BLOB
-            if (not is_ts_js_path(path) or raw is OVERSIZED_BLOB or b'\0' in raw):
+            if (not is_ts_js_path(path) or is_oversized_blob(raw) or b'\0' in raw):
                 wildcard_lines_cache[path] = None
             else:
                 try:
@@ -2445,13 +2477,13 @@ def facts(repo, tree, hunks, categories, base_tree=None, entries_by_tree=None):
         return [], [], set()
 
     for path, raw in repo.iter_blobs(entries):
-        if entries[path][0] not in ('100644', '100755') or raw is OVERSIZED_BLOB or b'\0' in raw:
+        if entries[path][0] not in ('100644', '100755') or is_oversized_blob(raw) or b'\0' in raw:
             continue
         try:
             lines = split_lf_text(raw.decode('utf-8'))
         except UnicodeDecodeError:
             continue
-        is_test = is_test_path(path)
+        is_test = is_test_path(path) and not is_non_code_test_fixture(path)
         related = Path(path).stem.replace('test_', '').replace('_test', '') in changed_stems
         code_file = is_source_file(path)
         imported_targets = set()
@@ -2546,7 +2578,7 @@ def facts(repo, tree, hunks, categories, base_tree=None, entries_by_tree=None):
                         continue
                     if target not in candidate_file_cache:
                         raw_candidate = repo.blob(entries[target]) if target in entries else OVERSIZED_BLOB
-                        if raw_candidate is OVERSIZED_BLOB or b'\0' in raw_candidate:
+                        if is_oversized_blob(raw_candidate) or b'\0' in raw_candidate:
                             candidate_file_cache[target] = (None, None, set())
                         else:
                             try:
@@ -2905,7 +2937,7 @@ def source_base_urls(repo, entries):
         if not re.fullmatch(r'(?:tsconfig|jsconfig)(?:[-.][\w.-]+)?\.json', basename):
             continue
         raw = repo.blob(entry)
-        if raw is OVERSIZED_BLOB or b'\0' in raw:
+        if is_oversized_blob(raw) or b'\0' in raw:
             continue
         try:
             source = raw.decode('utf-8')
@@ -3091,7 +3123,7 @@ def source_config_import_closure(config, configs, entries, repo, cache):
     while pending:
         source_path = pending.pop()
         raw = repo.blob(entries[source_path])
-        if raw is OVERSIZED_BLOB or b'\0' in raw:
+        if is_oversized_blob(raw) or b'\0' in raw:
             continue
         try:
             source_lines = split_lf_text(raw.decode('utf-8'))
@@ -3153,7 +3185,7 @@ def rust_package(path, entries, repo):
         if manifest not in entries:
             continue
         raw = repo.blob(entries[manifest])
-        if raw is OVERSIZED_BLOB or b'\0' in raw:
+        if is_oversized_blob(raw) or b'\0' in raw:
             continue
         try:
             source = raw.decode('utf-8')
@@ -3390,7 +3422,7 @@ def rust_module_graph(source_root, entries, repo):
             continue
         if path not in file_sources:
             raw = repo.blob(entries[path])
-            if raw is OVERSIZED_BLOB or b'\0' in raw:
+            if is_oversized_blob(raw) or b'\0' in raw:
                 file_sources[path] = None
             else:
                 try:
@@ -3559,6 +3591,28 @@ def is_source_file(path):
     return Path(path).suffix.lower() in {
         '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.rs', '.go',
         '.java', '.c', '.h', '.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx'}
+
+
+FIXTURE_DIRECTORY_NAMES = frozenset({
+    'fixtures', 'fixture', 'golden', 'goldens', '__snapshots__', 'snapshots',
+    'testdata', 'test-data',
+})
+NON_CODE_FIXTURE_EXTENSIONS = frozenset({
+    '.json', '.jsonc', '.jsonl', '.ndjson', '.yaml', '.yml', '.toml', '.xml',
+    '.csv', '.tsv', '.txt', '.md', '.rst', '.html', '.htm', '.svg', '.snap',
+    '.lock', '.har', '.pem', '.crt', '.cer', '.pub', '.hex', '.b64', '.base64',
+    '.log', '.env', '.ini', '.cfg', '.conf', '.properties', '.plist',
+})
+
+
+def is_non_code_test_fixture(path):
+    if not is_test_path(path) or is_source_file(path):
+        return False
+    parts = Path(path).parts
+    return (
+        any(part.lower() in FIXTURE_DIRECTORY_NAMES for part in parts[:-1])
+        or Path(path).suffix.lower() in NON_CODE_FIXTURE_EXTENSIONS
+    )
 
 
 def cross_file_symbols(path, lines, rows):
@@ -4268,7 +4322,7 @@ def validate_plan_source_location(repo, entries, row):
     except KeyError as error:
         raise ValueError(f'path is absent from pinned source "{row["path"]}"') from error
     body = repo.blob(entry)
-    if (entry[0] not in ('100644', '100755') or body is OVERSIZED_BLOB or b'\0' in body):
+    if (entry[0] not in ('100644', '100755') or is_oversized_blob(body) or b'\0' in body):
         raise ValueError(f'path is opaque or oversized "{row["path"]}"')
     try:
         lines = split_lf_text(body.decode('utf-8'))
@@ -4691,7 +4745,7 @@ def read_snapshot_instruction(repo, entries, name):
             if entry[1] not in repo.blob_cache:
                 repo.preload({current: entry})
             raw_target = repo.blob(entry)
-            if raw_target is OVERSIZED_BLOB:
+            if is_oversized_blob(raw_target):
                 raise ValueError(error)
             target = repo_instructions.decode_instruction_bytes(raw_target, error)
             seen.add(current)
@@ -4705,7 +4759,7 @@ def read_snapshot_instruction(repo, entries, name):
         if entry[1] not in repo.blob_cache:
             repo.preload({current: entry})
         raw = repo.blob(entry)
-        if raw is OVERSIZED_BLOB or len(raw) > 2_000_000:
+        if is_oversized_blob(raw) or len(raw) > 2_000_000:
             raise ValueError(error)
         return raw
     raise ValueError(error)
@@ -4948,7 +5002,8 @@ def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=F
 
 def split_full_state_owner(session, roster, owner, scope, components, patches, categories,
                            patch_set, measure, instruction_bytes=0, specialist_costs=None,
-                           force_measure=False, reuse_patch_navigation=False):
+                           force_measure=False, reuse_patch_navigation=False,
+                           allow_partition=False):
     """(shares, budget) when the full-state owner's assignment would overflow the least context any
     seat on its replacement chain may fill, else (None, None): the owner's components and mechanical
     files packed into the fewest capacity shares. `measure` plans the owner's source context.
@@ -5024,6 +5079,8 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
             return None, None
         packed = pack_capacity_shares(components, costs, mechanical, share_capacity(budget))
     if isinstance(packed, dict):
+        if allow_partition:
+            return None, None
         context_capacity_refusal(owner, projected, budget, packed['files'],
                                  math.ceil(costs[packed['id']]))
     if len(packed) < 2:
@@ -5122,7 +5179,7 @@ def historical_partition_edges(repo, base_tree, paths, current_edges):
     cache = {}
     removed = set()
     for path, raw in repo.iter_blobs(selected):
-        if raw is OVERSIZED_BLOB or b'\0' in raw:
+        if is_oversized_blob(raw) or b'\0' in raw:
             raise ValueError('historical partition dependency cannot be represented: ' + path)
         try:
             lines = split_lf_text(raw.decode('utf-8'))
@@ -5476,7 +5533,7 @@ def code_proof_obligations(assignment, components, evidence, packet, snapshot=No
 
     for hunk in evidence.get('hunks') or []:
         path = hunk.get('path')
-        if path not in files or not is_test_path(path):
+        if path not in files or not is_test_path(path) or is_non_code_test_fixture(path):
             continue
         pending = sorted({line for line in hunk.get('changed_lines') or []
                           if type(line) is int and line >= 1})
@@ -5492,8 +5549,9 @@ def code_proof_obligations(assignment, components, evidence, packet, snapshot=No
         reasons = row.get('reasons') or []
         caller_names = [reason.split(':', 1)[1] for reason in reasons
                         if reason.startswith(('production-caller:', 'extra-caller:'))]
-        test_ids = [reason.split(':', 1)[1] for reason in reasons
-                    if reason.startswith(('related-test:', 'extra-test:'))]
+        test_ids = ([] if is_non_code_test_fixture(row['path']) else [
+            reason.split(':', 1)[1] for reason in reasons
+            if reason.startswith(('related-test:', 'extra-test:'))])
         if not caller_names and not test_ids:
             continue
         owner_paths = set()
@@ -5931,6 +5989,9 @@ def plan_source_context(snapshot, base_tree, evidence, components, assigned, own
         saw_binary = False
         for entry, blob_tree in choices:
             raw = blobs[entry]
+            if raw is OVERSIZED_BINARY_BLOB:
+                saw_binary = True
+                continue
             if raw is OVERSIZED_BLOB:
                 continue
             if b'\0' in raw:
@@ -6701,7 +6762,7 @@ def validate_source_context_bytes(repo, session, manifest, entries_by_tree=None,
         key = (row['blob_mode'], row['blob_oid'])
         if key not in blob_lines:
             raw = repo.blob(key)
-            if raw is OVERSIZED_BLOB:
+            if is_oversized_blob(raw):
                 raise ValueError('source context blob is oversized: ' + row['path'])
             blob_lines[key] = split_lf_lines(raw)
         if not 1 <= row['line_start'] <= row['line_end'] <= len(blob_lines[key]):
@@ -9136,6 +9197,12 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
         roster = read_json(session / 'roster.json')['seats']
         codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
                        and all(seat['adapter'] == 'codex' for seat in roster if not seat.get('extra')))
+        agy_panel = (os.environ.get('REVIEW_COUNCIL_HOST') == 'agy'
+                     and all(seat['adapter'] == 'agy' for seat in roster if not seat.get('extra')))
+        if agy_panel and args.phase == 'verification':
+            PREPARE_PROGRESS['refusals'] = None
+            prepare_stage('partitioned verification capacity retry')
+            return attempt(compact=True, allow_partition=True)
         if not codex_panel:
             raise previous_error from None
         previous_refusals = PREPARE_PROGRESS['refusals']
@@ -9153,7 +9220,8 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
 
 
 def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False,
-                    cumulative_source=None, compact_navigation_packets=False):
+                    cumulative_source=None, compact_navigation_packets=False,
+                    allow_partition=False):
     full_plan_review = getattr(args, 'full_plan_review', False)
     if full_plan_review and args.phase != 'plan':
         raise ValueError('--full-plan-review belongs only to plan evidence')
@@ -9766,7 +9834,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
                 prefix, source_context_enabled, None, patch_bodies, compact)[0],
             instruction_bytes=len(instruction_packet),
             specialist_costs=specialist_context_costs if compact and group_shares else None,
-            force_measure=compact, reuse_patch_navigation=reuse_patch_navigation)
+            force_measure=compact, reuse_patch_navigation=reuse_patch_navigation,
+            allow_partition=allow_partition)
         if owner_shares:
             shares[owner] = owner_shares
             share_budgets[owner] = share_budget
@@ -9774,8 +9843,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
     patch_chunks_effective_mode = chunk_mode
     budget_evidence = None if plan_clusters is not None else data
     budget_components = None if plan_clusters is not None else components
-    can_partition = (args.phase == 'verification' and reuse_patch_navigation and not fallback
-                     and not use_delta and parent_manifest is None and len(logical_scopes) > 1)
+    can_partition = (args.phase == 'verification'
+                     and (reuse_patch_navigation or (allow_partition and compact))
+                     and not fallback and not use_delta
+                     and parent_manifest is None and len(logical_scopes) > 1)
     while True:
         prepare_stage('source-context')
         data['source_context'], source_artifacts = source_context(
@@ -10756,9 +10827,15 @@ def review_origin(args):
     after = repo.entries(receipt['snapshot_tree'])
     whole, changed = set(), {}
     for hunk in hunks:
+        if hunk['kind'] == 'opaque':
+            whole.add(hunk['path'])
+            continue
         body = repo.blob(after[hunk['path']]) if hunk['path'] in after else b''
+        if is_oversized_blob(body):
+            whole.add(hunk['path'])
+            continue
         total = len(split_lf_lines(body))
-        if hunk['kind'] == 'opaque' or total == 0:
+        if total == 0:
             whole.add(hunk['path'])
             continue
         # A deletion is anchored where it happened; clamp line 0 and EOF+1 to a surviving line.

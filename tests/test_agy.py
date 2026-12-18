@@ -3050,6 +3050,256 @@ else:
         costs = ev.component_context_costs(comp, {'src/a.py': short_diff}, packet, raw_limit, visible_limit)
         self.assertEqual(costs['c1'], ev.actual_patch_read_tokens(short_diff, raw_limit, visible_limit))
 
+    def test_agy_verification_capacity_partitions_connected_specialist(self):
+        ev = load('rev_evidence_agy_partition', SCRIPTS / 'rev-evidence.py')
+        repo = self.root / 'agy-partition-repo'
+        session = self.root / 'agy-partition-session'
+        session.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(repo)
+        (repo / 'src').mkdir()
+
+        for i in range(6):
+            imp = f'from src.mod_{i - 1:02d} import fn_{i - 1:02d}\n' if i > 0 else ''
+            body = ''.join(f'    v_{j:03d} = "old_{i:02d}_{j:03d}_{"x" * 70}"\n' for j in range(180))
+            ret = f'fn_{i - 1:02d}()' if i > 0 else 'v_000'
+            (repo / f'src/mod_{i:02d}.py').write_text(f'{imp}def fn_{i:02d}():\n{body}    return {ret}\n', encoding='utf-8')
+        (repo / 'src/consumer.py').write_text(
+            'from src.mod_04 import fn_04\ndef consume():\n    return fn_04()\n', encoding='utf-8',
+        )
+        (repo / 'src/helper_a.py').write_text('def helper_a():\n    return "old_a"\n', encoding='utf-8')
+        (repo / 'src/helper_b.py').write_text('def helper_b():\n    return "old_b"\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+        base = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        base_tree = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD^{tree}'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+        for i in range(6):
+            imp = f'from src.mod_{i - 1:02d} import fn_{i - 1:02d}\n' if i > 0 else ''
+            body = ''.join(f'    v_{j:03d} = "new_{i:02d}_{j:03d}_{"x" * 70}"\n' for j in range(180))
+            ret = f'fn_{i - 1:02d}()' if i > 0 else 'v_000'
+            (repo / f'src/mod_{i:02d}.py').write_text(f'{imp}def fn_{i:02d}():\n{body}    return {ret}\n', encoding='utf-8')
+        (repo / 'src/consumer.py').write_text(
+            'from src.mod_00 import fn_00\nfrom src.mod_05 import fn_05\n'
+            'def consume():\n    return fn_00(), fn_05()\n',
+            encoding='utf-8',
+        )
+        (repo / 'src/helper_a.py').write_text('def helper_a():\n    return "new_a"\n', encoding='utf-8')
+        (repo / 'src/helper_b.py').write_text('def helper_b():\n    return "new_b"\n', encoding='utf-8')
+
+        all_files = sorted(f'src/mod_{i:02d}.py' for i in range(6)) + [
+            'src/consumer.py', 'src/helper_a.py', 'src/helper_b.py',
+        ]
+        (session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(base)}\n'
+            f'REV_ROOT={shlex.quote(str(repo))}\n'
+            'REV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        (session / 'files.txt').write_text('\n'.join(sorted(all_files)) + '\n', encoding='utf-8')
+        (session / 'untracked.txt').write_text('', encoding='utf-8')
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 5)
+        ]
+        roster = {'seats': agy_seats}
+        (session / 'roster.json').write_text(json.dumps(roster), encoding='utf-8')
+
+        bundles = ('correctness-boundaries', 'security-state-api',
+                   'concurrency-resources-performance', 'tests-observability-maintenance-regression')
+        args = argparse.Namespace(
+            session=str(session), label='1', phase='verification', head=None,
+            assignment=[f'{row["seat"]}={bundle}' for row, bundle in zip(agy_seats, bundles, strict=True)],
+            full_seat='agy-4', plan=None, plan_sha256=None, full_plan_review=False,
+            parent_assignment=None, same_model_retry=False,
+            pr_progress_from=None, pr_progress_head=None, pr_progress_live_head=None,
+            pr_progress_tree=None, pr_progress_reason=None, pr_progress_path=[],
+            numeric_round=None, numeric_min_rounds=None, numeric_panel=None,
+        )
+        env = dict(self.clean_env, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1')
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(ev.context_budget, 'AGY_CONTEXT_WINDOW', 160_000):
+            ev.prepare(args)
+
+        manifest_path = session / 'r1-evidence.manifest.json'
+        manifest_raw = manifest_path.read_bytes()
+        manifest_hash = hashlib.sha256(manifest_raw).hexdigest()
+        manifest = ev.expand_manifest(json.loads(manifest_raw))
+
+        self.assertTrue(manifest.get('partitioned_shares'))
+        self.assertTrue(manifest['source_context'].get('compact_proofs'))
+        self.assertNotIn('patch_backed_navigation_reused', manifest['source_context'])
+        self.assertIn('agy-1', manifest['shares'])
+        self.assertIn('agy-4', manifest['shares'])
+
+        launch = ev.launch_seats(manifest, roster)
+        self.assertEqual({logical for _, logical in launch}, {row['seat'] for row in agy_seats})
+        assigned = manifest['assignments']
+        self.assertEqual(set(assigned), {physical for physical, _ in launch})
+
+        for logical, record in manifest['shares'].items():
+            parts = record['seats']
+            self.assertGreaterEqual(len(parts), 2)
+            claimed = []
+            for physical in parts:
+                self.assertEqual(assigned[physical]['scope'], 'share')
+                self.assertEqual(assigned[physical]['share_of'], logical)
+                claimed.extend(assigned[physical]['share_paths'])
+            self.assertEqual(len(claimed), len(set(claimed)))
+            if logical == 'agy-1':
+                self.assertEqual(
+                    sorted(claimed),
+                    sorted(['src/consumer.py'] + [f'src/mod_{i:02d}.py' for i in range(6)]),
+                )
+
+        consumer_seat = next(
+            physical for physical in manifest['shares']['agy-1']['seats']
+            if 'src/consumer.py' in assigned[physical]['share_paths']
+        )
+        consumer_row = assigned[consumer_seat]
+        self.assertTrue(consumer_row.get('partition_interfaces'))
+        self.assertTrue(consumer_row.get('historical_partition_interfaces'))
+        all_ifaces = {p for peers in consumer_row['partition_interfaces'].values() for p in peers}
+        all_hist = {p for peers in consumer_row['historical_partition_interfaces'].values() for p in peers}
+        self.assertIn('src/mod_05.py', all_ifaces)
+        self.assertIn('src/mod_04.py', all_hist)
+
+        consumer_pkt = manifest['source_context']['seats'][consumer_seat]
+        iface_ranges = [
+            row for shard in consumer_pkt['shards'] for row in shard['ranges']
+            if 'declaration:partition-interface' in row.get('reasons', [])
+        ] + [
+            row for row in consumer_pkt['required_source_ranges']
+            if 'declaration:partition-interface' in row.get('reasons', [])
+        ]
+        self.assertTrue(any(row['path'] == 'src/mod_05.py' for row in iface_ranges))
+        self.assertTrue(any(row['path'] == 'src/mod_04.py' and row['blob_tree'] == base_tree for row in iface_ranges))
+
+        for seat, cap in manifest['task_capacity']['seats'].items():
+            self.assertLessEqual(cap['projected_context_tokens'], cap['context_budget_tokens'], seat)
+
+        with patch.dict(os.environ, env, clear=True):
+            ev.validated_manifest(manifest_path, fresh=True)
+
+        panel_tsv = session / 'r1-panel.tsv'
+        panel_tsv.write_text(''.join(
+            f'{physical}\t{assigned[physical]["bundle"]}\tVerify partitioned change\n'
+            for physical, _ in launch
+        ), encoding='utf-8')
+        prompt_res = subprocess.run(
+            [str(SCRIPTS / 'rev-prompt.sh'), str(session), '1',
+             '--panel', str(panel_tsv), '--phase', 'verification',
+             '--evidence', str(manifest_path), '--vacuity'],
+            env=dict(self.clean_env, REVIEW_COUNCIL_HOST='agy'),
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        self.assertEqual(prompt_res.returncode, 0, prompt_res.stdout + prompt_res.stderr)
+        prompt_paths = [Path(line) for line in prompt_res.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(prompt_paths), len(launch))
+        for prompt_path in prompt_paths:
+            text = prompt_path.read_text(encoding='utf-8')
+            self.assertEqual(text.count(f'Evidence manifest SHA-256: {manifest_hash}'), 1)
+
+        no_compact = json.loads(manifest_raw)
+        no_compact['source_context'].pop('compact_proofs', None)
+        with self.assertRaisesRegex(ValueError, 'invalid path-partitioned capacity shares'):
+            ev.validate_share_records(no_compact)
+
+        mixed_adapter = json.loads(manifest_raw)
+        first_seat = next(iter(mixed_adapter['assignments']))
+        mixed_adapter['assignments'][first_seat]['adapter'] = 'codex'
+        with self.assertRaisesRegex(ValueError, 'invalid path-partitioned capacity shares'):
+            ev.validate_share_records(mixed_adapter)
+
+        bad_phase = json.loads(manifest_raw)
+        bad_phase['phase'] = 'discovery'
+        with self.assertRaisesRegex(ValueError, 'invalid path-partitioned capacity shares'):
+            ev.validate_share_records(bad_phase)
+
+    def test_agy_verification_capacity_partitions_single_oversized_component(self):
+        ev = load('rev_evidence_agy_single_comp', SCRIPTS / 'rev-evidence.py')
+        repo = self.root / 'agy-single-comp-repo'
+        session = self.root / 'agy-single-comp-session'
+        session.mkdir(parents=True, exist_ok=True)
+        self._init_git_repo(repo)
+        (repo / 'src').mkdir()
+
+        for i in range(6):
+            imp = f'from src.mod_{i - 1:02d} import fn_{i - 1:02d}\n' if i > 0 else ''
+            body = ''.join(f'    v_{j:03d} = "old_{i:02d}_{j:03d}_{"x" * 70}"\n' for j in range(180))
+            ret = f'fn_{i - 1:02d}()' if i > 0 else 'v_000'
+            (repo / f'src/mod_{i:02d}.py').write_text(f'{imp}def fn_{i:02d}():\n{body}    return {ret}\n', encoding='utf-8')
+        (repo / 'src/consumer.py').write_text(
+            'from src.mod_05 import fn_05\ndef consume():\n    return fn_05()\n', encoding='utf-8',
+        )
+        subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(repo), 'commit', '-qm', 'base'], check=True)
+        base = subprocess.run(
+            ['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+        for i in range(6):
+            imp = f'from src.mod_{i - 1:02d} import fn_{i - 1:02d}\n' if i > 0 else ''
+            body = ''.join(f'    v_{j:03d} = "new_{i:02d}_{j:03d}_{"x" * 70}"\n' for j in range(180))
+            ret = f'fn_{i - 1:02d}()' if i > 0 else 'v_000'
+            (repo / f'src/mod_{i:02d}.py').write_text(f'{imp}def fn_{i:02d}():\n{body}    return {ret}\n', encoding='utf-8')
+        (repo / 'src/consumer.py').write_text(
+            'from src.mod_00 import fn_00\nfrom src.mod_05 import fn_05\n'
+            'def consume():\n    return fn_00(), fn_05()\n',
+            encoding='utf-8',
+        )
+
+        all_files = sorted(f'src/mod_{i:02d}.py' for i in range(6)) + ['src/consumer.py']
+        (session / 'scope.env').write_text(
+            f'REV_BASE={shlex.quote(base)}\n'
+            f'REV_ROOT={shlex.quote(str(repo))}\n'
+            'REV_SCOPE=branch\n',
+            encoding='utf-8',
+        )
+        (session / 'files.txt').write_text('\n'.join(sorted(all_files)) + '\n', encoding='utf-8')
+        (session / 'untracked.txt').write_text('', encoding='utf-8')
+        agy_seats = [
+            {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
+             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+            for i in range(1, 5)
+        ]
+        roster = {'seats': agy_seats}
+        (session / 'roster.json').write_text(json.dumps(roster), encoding='utf-8')
+
+        bundles = ('correctness-boundaries', 'security-state-api',
+                   'concurrency-resources-performance', 'tests-observability-maintenance-regression')
+        args = argparse.Namespace(
+            session=str(session), label='1', phase='verification', head=None,
+            assignment=[f'{row["seat"]}={bundle}' for row, bundle in zip(agy_seats, bundles, strict=True)],
+            full_seat='agy-4', plan=None, plan_sha256=None, full_plan_review=False,
+            parent_assignment=None, same_model_retry=False,
+            pr_progress_from=None, pr_progress_head=None, pr_progress_live_head=None,
+            pr_progress_tree=None, pr_progress_reason=None, pr_progress_path=[],
+            numeric_round=None, numeric_min_rounds=None, numeric_panel=None,
+        )
+        env = dict(self.clean_env, REV_PATCH_CHUNKS='auto', REV_SOURCE_CONTEXT='1')
+        with patch.dict(os.environ, env, clear=True), \
+             patch.object(ev.context_budget, 'AGY_CONTEXT_WINDOW', 160_000):
+            ev.prepare(args)
+
+        manifest_path = session / 'r1-evidence.manifest.json'
+        manifest = ev.expand_manifest(json.loads(manifest_path.read_text(encoding='utf-8')))
+        self.assertEqual(len(manifest['components']), 1)
+        self.assertTrue(manifest.get('partitioned_shares'))
+        self.assertTrue(manifest['source_context'].get('compact_proofs'))
+        self.assertIn('agy-4', manifest['shares'])
+        for seat, cap in manifest['task_capacity']['seats'].items():
+            self.assertLessEqual(cap['projected_context_tokens'], cap['context_budget_tokens'], seat)
+        with patch.dict(os.environ, env, clear=True):
+            ev.validated_manifest(manifest_path, fresh=True)
+
 
 if __name__ == '__main__':
     unittest.main()
