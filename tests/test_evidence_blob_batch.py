@@ -103,6 +103,70 @@ class BlobBatchTests(unittest.TestCase):
         entries = repository.entries(self.tree)
         self.assertEqual(repository.blob(entries['file03.txt']), self.bodies['file03.txt'])
 
+    def test_oversized_binary_blobs_stay_binary_and_nontext(self):
+        repository = self.evidence.Repository(self.session)
+        binary_path = self.root / 'oversized_bin.wasm'
+        late_binary_path = self.root / 'oversized_late.wasm'
+        text_path = self.root / 'oversized_utf8.txt'
+        binary_path.write_bytes(b'\x00asm' + b'x' * 32)
+        late_binary_path.write_bytes(b'a' * 24 + b'\x00' + b'b' * 16)
+        text_path.write_bytes('ok'.encode('utf-8') * 20)
+        try:
+            self.git('add', 'oversized_bin.wasm', 'oversized_late.wasm', 'oversized_utf8.txt')
+            next_tree = self.git('write-tree')
+            entries = repository.entries(next_tree)
+            blobs = dict(repository.iter_blobs(entries, max_bytes=16))
+        finally:
+            self.git('reset', '-q', 'HEAD', '--', 'oversized_bin.wasm', 'oversized_late.wasm', 'oversized_utf8.txt')
+            for tmp in (binary_path, late_binary_path, text_path):
+                tmp.unlink(missing_ok=True)
+
+        self.assertIs(blobs['oversized_bin.wasm'], self.evidence.OVERSIZED_BINARY_BLOB)
+        self.assertIs(blobs['oversized_late.wasm'], self.evidence.OVERSIZED_BINARY_BLOB)
+        self.assertIs(blobs['oversized_utf8.txt'], self.evidence.OVERSIZED_BLOB)
+        self.assertTrue(self.evidence.blob_is_binary(self.evidence.OVERSIZED_BINARY_BLOB))
+        self.assertFalse(self.evidence.blob_is_binary(self.evidence.OVERSIZED_BLOB))
+        pointer = self.evidence.binary_file_pointer(
+            b'diff --git a/oversized_bin.wasm b/oversized_bin.wasm\n',
+            'oversized_bin.wasm',
+            None,
+            self.evidence.OVERSIZED_BINARY_BLOB,
+        )
+        self.assertIn(b'\nafter oversized', pointer)
+
+        wasm_id = ('100644', 'a' * 40)
+        text_id = ('100644', 'b' * 40)
+        base_facts = {'hunks': [], 'call_sites': [], 'related_tests': [], 'gates': [], 'symbols': []}
+        wasm_component = {'id': 'comp-wasm', 'files': ['src/mod.wasm'], 'boundary': [], 'edges': []}
+        wasm_assignment = {'sol': {'adapter': 'codex', 'full_state': True, 'components': ['comp-wasm']}}
+        ctx = self.evidence.plan_source_context(
+            'head-tree',
+            'base-tree',
+            base_facts,
+            [wasm_component],
+            wasm_assignment,
+            'sol',
+            'r5',
+            ({'src/mod.wasm': wasm_id}, {}, {wasm_id: self.evidence.OVERSIZED_BINARY_BLOB}, {}),
+            compact=True,
+        )
+        self.assertEqual(ctx['seats']['sol']['required_source_ranges'], [])
+
+        text_component = {'id': 'comp-text', 'files': ['src/big.ts'], 'boundary': [], 'edges': []}
+        text_assignment = {'sol': {'adapter': 'codex', 'full_state': True, 'components': ['comp-text']}}
+        with self.assertRaisesRegex(ValueError, 'assigned semantic component has no representable changed-source context'):
+            self.evidence.plan_source_context(
+                'head-tree',
+                'base-tree',
+                base_facts,
+                [text_component],
+                text_assignment,
+                'sol',
+                'r5',
+                ({'src/big.ts': text_id}, {}, {text_id: self.evidence.OVERSIZED_BLOB}, {}),
+                compact=True,
+            )
+
 
 if __name__ == '__main__':
     unittest.main()
