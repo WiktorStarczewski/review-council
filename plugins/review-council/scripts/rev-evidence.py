@@ -325,9 +325,17 @@ def validate_share_records(manifest):
     """Return the physical shares of each frozen logical assignment."""
     shares = manifest.get('shares')
     partitioned = manifest.get('partitioned_shares', False)
+    source_context = manifest.get('source_context')
+    assigned = manifest.get('assignments')
+    agy_compact_partition = (
+        isinstance(source_context, dict) and source_context.get('compact_proofs') is True
+        and isinstance(assigned, dict) and bool(assigned)
+        and all(isinstance(row, dict) and row.get('adapter') == 'agy' for row in assigned.values()))
     if ('partitioned_shares' in manifest and (partitioned is not True or not shares
             or manifest.get('phase') != 'verification'
-            or not manifest.get('source_context', {}).get('patch_backed_navigation_reused'))):
+            or not (isinstance(source_context, dict)
+                    and (source_context.get('patch_backed_navigation_reused') is True
+                         or agy_compact_partition)))):
         raise ValueError('invalid path-partitioned capacity shares')
     if shares is None:
         return {}
@@ -4972,7 +4980,8 @@ def context_capacity_refusal(seat, projected, budget, files, cost=None, repack=F
 
 def split_full_state_owner(session, roster, owner, scope, components, patches, categories,
                            patch_set, measure, instruction_bytes=0, specialist_costs=None,
-                           force_measure=False, reuse_patch_navigation=False):
+                           force_measure=False, reuse_patch_navigation=False,
+                           allow_partition=False):
     """(shares, budget) when the full-state owner's assignment would overflow the least context any
     seat on its replacement chain may fill, else (None, None): the owner's components and mechanical
     files packed into the fewest capacity shares. `measure` plans the owner's source context.
@@ -5048,6 +5057,8 @@ def split_full_state_owner(session, roster, owner, scope, components, patches, c
             return None, None
         packed = pack_capacity_shares(components, costs, mechanical, share_capacity(budget))
     if isinstance(packed, dict):
+        if allow_partition:
+            return None, None
         context_capacity_refusal(owner, projected, budget, packed['files'],
                                  math.ceil(costs[packed['id']]))
     if len(packed) < 2:
@@ -9173,6 +9184,12 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
         roster = read_json(session / 'roster.json')['seats']
         codex_panel = (os.environ.get('REVIEW_COUNCIL_HOST', 'codex') == 'codex'
                        and all(seat['adapter'] == 'codex' for seat in roster if not seat.get('extra')))
+        agy_panel = (os.environ.get('REVIEW_COUNCIL_HOST') == 'agy'
+                     and all(seat['adapter'] == 'agy' for seat in roster if not seat.get('extra')))
+        if agy_panel and args.phase == 'verification':
+            PREPARE_PROGRESS['refusals'] = None
+            prepare_stage('partitioned verification capacity retry')
+            return attempt(compact=True, allow_partition=True)
         if not codex_panel:
             raise previous_error from None
         previous_refusals = PREPARE_PROGRESS['refusals']
@@ -9190,7 +9207,8 @@ def _prepare_with_capacity_retries(args, session, cumulative_source=None):
 
 
 def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch_navigation=False,
-                    cumulative_source=None, compact_navigation_packets=False):
+                    cumulative_source=None, compact_navigation_packets=False,
+                    allow_partition=False):
     full_plan_review = getattr(args, 'full_plan_review', False)
     if full_plan_review and args.phase != 'plan':
         raise ValueError('--full-plan-review belongs only to plan evidence')
@@ -9803,7 +9821,8 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
                 prefix, source_context_enabled, None, patch_bodies, compact)[0],
             instruction_bytes=len(instruction_packet),
             specialist_costs=specialist_context_costs if compact and group_shares else None,
-            force_measure=compact, reuse_patch_navigation=reuse_patch_navigation)
+            force_measure=compact, reuse_patch_navigation=reuse_patch_navigation,
+            allow_partition=allow_partition)
         if owner_shares:
             shares[owner] = owner_shares
             share_budgets[owner] = share_budget
@@ -9811,8 +9830,10 @@ def _prepare_locked(args, session, compact=False, group_shares=True, reuse_patch
     patch_chunks_effective_mode = chunk_mode
     budget_evidence = None if plan_clusters is not None else data
     budget_components = None if plan_clusters is not None else components
-    can_partition = (args.phase == 'verification' and reuse_patch_navigation and not fallback
-                     and not use_delta and parent_manifest is None and len(logical_scopes) > 1)
+    can_partition = (args.phase == 'verification'
+                     and (reuse_patch_navigation or (allow_partition and compact))
+                     and not fallback and not use_delta
+                     and parent_manifest is None and len(logical_scopes) > 1)
     while True:
         prepare_stage('source-context')
         data['source_context'], source_artifacts = source_context(
