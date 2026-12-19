@@ -13,24 +13,24 @@ import re
 
 
 HOSTS = ('claude', 'codex', 'cursor', 'pi', 'agy')
-FAMILIES = ('luna', 'sol', 'terra', 'grok', 'hydrogen', 'neon')
+FAMILIES = ('luna', 'sol', 'terra', 'grok', 'helium', 'neon')
 NORMAL_CHAIN = ('luna', 'sonnet', 'sol', 'opus')
-AGY_CHAIN = ('hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus')
+AGY_CHAIN = ('helium', 'luna', 'sonnet', 'sol', 'neon', 'opus')
 REQUEST = re.compile(
-    r'(?i)(?<![A-Za-z0-9])(\d+)\s*[*x×]\s*(?:latest-)?(luna|sol|terra|grok|hydrogen|neon)\b')
+    r'(?i)(?<![A-Za-z0-9])(\d+)\s*[*x×]\s*(?:latest-)?(luna|sol|terra|grok|helium|neon)\b')
 HIGH_MODE = re.compile(
     r'(?i)(?<![A-Za-z0-9])(?:high[\s_-]+effort|mode[\s:_-]+high|effort[\s:_-]+high)\b')
 NORMAL_MODE = re.compile(
     r'(?i)(?<![A-Za-z0-9])(?:normal[\s_-]+effort|mode[\s:_-]+normal|effort[\s:_-]+normal)\b')
 CODEX_CLEAR = ('codex', 'openai', 'luna', 'sol', 'terra', 'codex-luna', 'codex-sol', 'codex-terra')
 GROK_CLEAR = ('cursor-sdk', 'xai', 'grok', 'grok-1', 'grok-2', 'grok-3', 'grok-4')
-AGY_CLEAR = ('agy', 'google', 'hydrogen', 'neon', 'gemini-hydrogen', 'gemini-neon')
+AGY_CLEAR = ('agy', 'google', 'helium', 'neon', 'gemini-helium', 'gemini-neon')
 HIGH_CLEAR = CODEX_CLEAR + (
     'claude', 'agent', 'anthropic', 'opus', 'sonnet', 'opus-2', 'opus-3', 'opus-4')
 
 
 def chain_for(host):
-    """Normal chain. Cursor prefixes Grok; Antigravity uses the hydrogen-neon chain."""
+    """Normal chain. Cursor prefixes Grok; Antigravity uses the helium-neon chain."""
     if host == 'agy':
         return AGY_CHAIN
     if host == 'cursor':
@@ -58,11 +58,11 @@ def parse_panel_request(text):
     count = int(matches[0][0])
     family = matches[0][1].lower()
     if family not in FAMILIES or not 1 <= count <= 4:
-        raise ValueError('panel request must be 1 to 4 luna, sol, terra, grok, hydrogen, or neon seats')
+        raise ValueError('panel request must be 1 to 4 luna, sol, terra, grok, helium, or neon seats')
     if family == 'grok':
         return {'version': 1, 'count': count, 'family': 'grok',
                 'cursor_sdk_models': ['latest-grok'] * count}
-    if family in ('hydrogen', 'neon'):
+    if family in ('helium', 'neon'):
         return {
             'version': 1,
             'count': count,
@@ -152,7 +152,7 @@ def grok_config(base, count, fallback=False):
 
 
 def agy_panel_config(base, family, count, fallback=False):
-    """Antigravity Gemini seats only (hydrogen or neon). Only valid on the agy host."""
+    """Antigravity Gemini seats only (helium or neon). Only valid on the agy host."""
     config = dict(base)
     for key in ('claude_models', 'claude_seats', 'claude_seat', 'codex_models', 'codex_effort',
                 'panel_fallback', 'panel_grok_fallback', 'panel_agy_fallback'):
@@ -202,7 +202,7 @@ def session_config(base, request, host='claude', grok_ready=False):
         if host != 'cursor' or not grok_ready:
             raise ValueError('grok panel requires Cursor and the Cursor SDK runtime')
         return grok_config(base, request['count'], fallback=False)
-    if request.get('family') in ('hydrogen', 'neon'):
+    if request.get('family') in ('helium', 'neon'):
         if host != 'agy':
             raise ValueError(request['family'] + ' panel requires the agy host')
         return agy_panel_config(base, request['family'], request['count'], fallback=False)
@@ -227,7 +227,7 @@ def mode_config(base, mode, host, grok_ready):
     if mode == 'high':
         return high_config(base)
     if host == 'agy':
-        return agy_panel_config(base, 'hydrogen', 4, fallback=True)
+        return agy_panel_config(base, 'helium', 4, fallback=True)
     if host == 'cursor' and grok_ready:
         return grok_config(base, 4, fallback=True)
     return luna_config(base, fallback=False)

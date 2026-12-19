@@ -71,7 +71,7 @@ def agy_manifest():
         'name': 'review-council',
         'version': source['version'],
         'description': (
-            'Multi-model code review council for Antigravity: Gemini hydrogen/neon, '
+            'Multi-model code review council for Antigravity: Gemini helium/neon, '
             'OpenAI Codex, and Anthropic Claude seats reviewing the same change with '
             'verified findings, fix loops, and bounded-read receipts.'
         ),
@@ -100,14 +100,14 @@ def agy_skill_text(kind):
             ('# Review Council for Codex', '# Review Council for Antigravity'),
             ('By default, retry on the next higher enforced seat: Luna, then Sonnet, then Sol, then Opus.',
              'By default on Antigravity, retry on the next higher enforced seat: '
-             'Hydrogen, then Luna, then Sonnet, then Sol, then Neon, then Opus.'),
+             'Helium, then Luna, then Sonnet, then Sol, then Neon, then Opus.'),
             ('The default writer is `grok-4.7-xhigh` through the Cursor agent CLI on every host, '
              'including Codex and Claude Code. A launched writer uses that slug. If it is missing, '
              'not signed in, or out of credits, the writer falls through OpenAI Luna, then '
              'Anthropic Sonnet, then OpenAI Sol, then Anthropic Opus. Review seats stay on the roster.',
              'On Antigravity (`REVIEW_COUNCIL_HOST=agy`), the writer and escalation chain starts '
-             'at Google Gemini `hydrogen` (`agy` CLI), then OpenAI Luna, Anthropic Sonnet, OpenAI '
-             'Sol, Google Gemini `neon` (`agy` CLI), and Anthropic Opus. Gemini `hydrogen` and '
+             'at Google Gemini `helium` (`agy` CLI), then OpenAI Luna, Anthropic Sonnet, OpenAI '
+             'Sol, Google Gemini `neon` (`agy` CLI), and Anthropic Opus. Gemini `helium` and '
              '`neon` seats are exclusive to the Antigravity host and never run from other '
              'harnesses. Review seats stay on the roster.'),
             ('Exit 4 means the Cursor writer is missing, not signed in, or out of credits: '
@@ -158,9 +158,9 @@ def agy_phase_text(text):
         ('The default mode is normal: four Luna seats, or four Cursor Grok seats when this host is '
          'Cursor and the SDK can seat them. `high effort` selects high: two Sol seats and two '
          'Opus seats. An explicit `4*luna` or `4*grok` overrides that preset.',
-         'The default mode is normal: four Gemini `hydrogen` seats through `agy` (falling back '
-         'to four Luna seats if `hydrogen` is unavailable). `high effort` selects high: two Sol '
-         'seats and two Opus seats. An explicit `4*hydrogen`, `4*neon`, or `4*luna` overrides '
+         'The default mode is normal: four Gemini `helium` seats through `agy` (falling back '
+         'to four Luna seats if `helium` is unavailable). `high effort` selects high: two Sol '
+         'seats and two Opus seats. An explicit `4*helium`, `4*neon`, or `4*luna` overrides '
          'that preset.'),
         ('`exclude`, `pin`, `codex_models`, `claude_seat`, `claude_seats`, `extras`,',
          '`exclude`, `pin`, `agy_models`, `agy_effort`, `codex_models`, `claude_seat`, `claude_seats`, `extras`,'),

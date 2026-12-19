@@ -32,13 +32,13 @@ from roster import (AGY_MODEL_RE, AUTH_FAILURE, CLAUDE_SESSION_ENV, QUOTA_FAILUR
 
 HOSTS = ('claude', 'codex', 'cursor', 'pi', 'agy')
 CHAIN = ('luna', 'sonnet', 'sol', 'opus')
-AGY_CHAIN = ('hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus')
+AGY_CHAIN = ('helium', 'luna', 'sonnet', 'sol', 'neon', 'opus')
 ORDER = ('cursor-grok',) + CHAIN
 FAMILIES = ('cursor-grok',) + AGY_CHAIN
 SEAT = 'workhorse'
-LABS = {'cursor-grok': 'cursor', 'hydrogen': 'google', 'luna': 'openai', 'sol': 'openai',
+LABS = {'cursor-grok': 'cursor', 'helium': 'google', 'luna': 'openai', 'sol': 'openai',
         'neon': 'google', 'sonnet': 'anthropic', 'opus': 'anthropic'}
-ADAPTERS = {'cursor-grok': ('cursor-agent',), 'hydrogen': ('agy',), 'luna': ('codex',),
+ADAPTERS = {'cursor-grok': ('cursor-agent',), 'helium': ('agy',), 'luna': ('codex',),
             'sol': ('codex',), 'neon': ('agy',),
             'sonnet': ('claude', 'agent'), 'opus': ('claude', 'agent')}
 LUNA_EFFORTS = ('high', 'xhigh', 'max')
@@ -71,12 +71,12 @@ def host_name(value=None):
 
 
 def chain_for(host):
-    """Escalation and writer chain for this host (hydrogen-neon is Antigravity-only)."""
+    """Escalation and writer chain for this host (helium-neon is Antigravity-only)."""
     return AGY_CHAIN if host_name(host) == 'agy' else CHAIN
 
 
 def order_for(host):
-    """Antigravity walks hydrogen-neon directly; other hosts try Cursor Grok then the normal chain.
+    """Antigravity walks helium-neon directly; other hosts try Cursor Grok then the normal chain.
 
     Review replacement still skips Cursor Grok, because a repair executor has to be
     an enforced seat.
@@ -104,8 +104,8 @@ def agy_catalog_list():
 
 
 def select_agy_family(listed, family):
-    """Newest visible Antigravity Gemini model for hydrogen or neon at high, else xhigh, else max."""
-    if family not in ('hydrogen', 'neon'):
+    """Newest visible Antigravity Gemini model for helium or neon at high, else xhigh, else max."""
+    if family not in ('helium', 'neon'):
         return None
     matches = [(gen, effort, slug) for gen, fam, effort, slug in listed if fam == family]
     if not matches:
@@ -187,23 +187,23 @@ def _record(host, family, available, **fields):
 
 
 def resolve_available(host, luna=None, sonnet=None, cursor_grok=None, sol=None, opus=None,
-                      hydrogen=None, neon=None):
+                      helium=None, neon=None):
     """Pick the first family on this host's writer chain that was supplied.
 
-    Antigravity walks hydrogen, Luna, Sonnet, Sol, neon, and Opus. Every other host
-    starts at Cursor Grok, then Luna, Sonnet, Sol, and Opus; hydrogen and neon are
+    Antigravity walks helium, Luna, Sonnet, Sol, neon, and Opus. Every other host
+    starts at Cursor Grok, then Luna, Sonnet, Sol, and Opus; helium and neon are
     forbidden off Antigravity (Google ToC compliance).
-    `hydrogen`, `luna`, `sol`, `neon`, and `cursor_grok` are `(model, effort)` or None.
+    `helium`, `luna`, `sol`, `neon`, and `cursor_grok` are `(model, effort)` or None.
     `sonnet` and `opus` are candidate dicts or None. A missing Cursor Grok
     candidate is the not-installed and not-signed-in case; credit exhaustion
     is a launch failure and advances past the current family.
     """
     host = host_name(host)
-    if host != 'agy' and (hydrogen is not None or neon is not None):
-        raise ValueError('hydrogen and neon workhorses require host agy')
+    if host != 'agy' and (helium is not None or neon is not None):
+        raise ValueError('helium and neon workhorses require host agy')
     present = {}
-    if hydrogen is not None:
-        present['hydrogen'] = {'adapter': 'agy', 'model': hydrogen[0], 'effort': hydrogen[1]}
+    if helium is not None:
+        present['helium'] = {'adapter': 'agy', 'model': helium[0], 'effort': helium[1]}
     if luna is not None:
         present['luna'] = {'adapter': 'codex', 'model': luna[0], 'effort': luna[1]}
     if sol is not None:
@@ -254,7 +254,7 @@ def validate_record(document):
     if family in ('luna', 'sol'):
         if codex_suffix(model) != family or effort not in LUNA_EFFORTS:
             raise ValueError('invalid %s workhorse' % family)
-    elif family in ('hydrogen', 'neon'):
+    elif family in ('helium', 'neon'):
         match = AGY_MODEL_RE.fullmatch(model)
         if host != 'agy' or not match or match.group(2) != family or effort != match.group(3):
             raise ValueError('invalid %s workhorse' % family)
@@ -482,7 +482,7 @@ def read_escalation(path):
             or document.get('lab') != LABS[family]
             or document.get('adapter') not in ENFORCED_ADAPTERS
             or document.get('adapter') not in ADAPTERS[family]
-            or ((family in ('hydrogen', 'neon') or document.get('adapter') == 'agy')
+            or ((family in ('helium', 'neon') or document.get('adapter') == 'agy')
                 and host_name() != 'agy')
             or document.get('extra') is not False):
         raise ValueError('invalid escalation record')
@@ -490,7 +490,7 @@ def read_escalation(path):
     if family in ('luna', 'sol'):
         if not isinstance(model, str) or codex_suffix(model) != family or effort not in LUNA_EFFORTS:
             raise ValueError('invalid escalation record')
-    elif family in ('hydrogen', 'neon'):
+    elif family in ('helium', 'neon'):
         match = AGY_MODEL_RE.fullmatch(model) if isinstance(model, str) else None
         if not match or match.group(2) != family or effort != match.group(3):
             raise ValueError('invalid escalation record')
@@ -662,7 +662,7 @@ def advance(session):
         spec = candidates.get(family)
         if not isinstance(spec, dict):
             continue
-        if family in ('luna', 'sol', 'cursor-grok', 'hydrogen', 'neon'):
+        if family in ('luna', 'sol', 'cursor-grok', 'helium', 'neon'):
             picked[family] = (spec['model'], spec['effort'])
         else:
             picked[family] = {'adapter': spec['adapter'], 'model': spec['model'],
@@ -670,7 +670,7 @@ def advance(session):
     record = resolve_available(
         host, luna=picked.get('luna'), sol=picked.get('sol'),
         cursor_grok=picked.get('cursor-grok'), sonnet=picked.get('sonnet'),
-        opus=picked.get('opus'), hydrogen=picked.get('hydrogen'),
+        opus=picked.get('opus'), helium=picked.get('helium'),
         neon=picked.get('neon'))
     if record.get('family') is None:
         raise ValueError('normal chain is exhausted')
@@ -1007,7 +1007,7 @@ def _candidates(host, include_cursor=True):
 
     `include_cursor` stays false for `escalate` so a failed review seat never
     gains a Cursor writer and never calls the Cursor agent CLI. Antigravity
-    hosts also probe hydrogen/neon; non-Antigravity hosts never probe `agy`.
+    hosts also probe helium/neon; non-Antigravity hosts never probe `agy`.
     """
     host = host_name(host)
     listed, _error = codex_catalog(codex_catalog_path())
@@ -1015,15 +1015,15 @@ def _candidates(host, include_cursor=True):
     grok = (select_cursor_grok(cursor_models_text())
             if include_cursor and host != 'agy' else None)
     agy_listed = agy_catalog_list() if host == 'agy' else []
-    hydrogen = select_agy_family(agy_listed, 'hydrogen')
+    helium = select_agy_family(agy_listed, 'helium')
     neon = select_agy_family(agy_listed, 'neon')
     return resolve_available(host, luna=select_luna(listed), sol=select_sol(listed),
                              sonnet=sonnet_candidate(host, cli_reason),
                              opus=opus_candidate(host, cli_reason),
-                             cursor_grok=grok, hydrogen=hydrogen, neon=neon), {
+                             cursor_grok=grok, helium=helium, neon=neon), {
         'cursor-grok': None if grok is None else {'adapter': 'cursor-agent', 'model': grok[0],
                                                    'effort': grok[1], 'lab': 'cursor'},
-        'hydrogen': _agy_spec(hydrogen),
+        'helium': _agy_spec(helium),
         'luna': _codex_spec(select_luna(listed)),
         'sol': _codex_spec(select_sol(listed)),
         'neon': _agy_spec(neon),

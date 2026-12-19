@@ -75,7 +75,7 @@ ORDER = ('codex', 'gemini', 'claude')
 AGY_EFFORT = 'xhigh'
 AGY_EFFORTS = ('max', 'xhigh', 'high', 'medium', 'low')
 AGY_MODELS_MAX = 4
-AGY_MODEL_RE = re.compile(r'^gemini-(\d+(?:\.\d+)?)-(hydrogen|neon)-(low|medium|high|xhigh|max)$')
+AGY_MODEL_RE = re.compile(r'^gemini-(?:(\d+(?:\.\d+)?)-)?(helium|neon)-(low|medium|high|xhigh|max)$')
 AGY_CATALOG_TIMEOUT = int(os.environ.get('REVIEW_COUNCIL_AGY_CATALOG_TIMEOUT', str(LOGIN_TIMEOUT)))
 # (adapter, seat, mode, round) - an extra pass is seated whenever its lab has a seat
 EXTRAS = (('codex', 'codex-review', 'review', 3),)
@@ -970,7 +970,7 @@ def parse_agy_models(text):
         match = AGY_MODEL_RE.fullmatch(slug)
         if not match:
             continue
-        gen = tuple(int(part) for part in match.group(1).split('.'))
+        gen = tuple(int(part) for part in match.group(1).split('.')) if match.group(1) else (0,)
         listed.append((gen, match.group(2), match.group(3), slug))
     return listed
 
@@ -986,7 +986,7 @@ def agy_catalog():
         return [], 'agy models failed: %s' % detail
     listed = parse_agy_models(out)
     if not listed:
-        return [], 'no usable hydrogen/neon model in agy models'
+        return [], 'no usable helium/neon model in agy models'
     return listed, None
 
 
@@ -1046,7 +1046,7 @@ def resolve_agy_config(cfg, catalog=None):
         if selector in by_selector:
             resolved.append(by_selector[selector])
             continue
-        if selector in ('latest-hydrogen', 'latest-neon'):
+        if selector in ('latest-helium', 'latest-neon'):
             family = selector.removeprefix('latest-')
             picked = select_agy_model(listed, family, target_effort)
             if picked is None:
@@ -1071,7 +1071,7 @@ def agy_seat_names(models):
     names = []
     for slug in models:
         match = AGY_MODEL_RE.fullmatch(slug)
-        family = match.group(2) if match else 'hydrogen'
+        family = match.group(2) if match else 'helium'
         base = 'gemini-' + family
         counts[base] = counts.get(base, 0) + 1
         names.append(base if counts[base] == 1 else '%s-%d' % (base, counts[base]))
@@ -1097,12 +1097,12 @@ def detect_agy(cfg):
     listed, catalog_error = _RESOLVED.get('agy_catalog') or agy_catalog()
     if catalog_error:
         return [], catalog_error
-    picked = select_agy_model(listed, 'hydrogen', effort)
+    picked = select_agy_model(listed, 'helium', effort)
     if picked is None:
         if effort is not None:
-            return [], 'no usable hydrogen model at %s in agy models' % effort
-        return [], 'no usable hydrogen model in agy models'
-    return [make_seat('gemini-hydrogen', 'agy', picked[0], picked[1])], None
+            return [], 'no usable helium model at %s in agy models' % effort
+        return [], 'no usable helium model in agy models'
+    return [make_seat('gemini-helium', 'agy', picked[0], picked[1])], None
 
 
 def detect_gemini(cfg):
@@ -2255,7 +2255,7 @@ def _build_from_config(cfg, cfg_error, do_probe, quota_failed_seats=(), *, revie
         _RESOLVED['agy_catalog'] = agy_catalog() if AGY_HOST else ([], None)
         cfg, cfg_error, resolution_class = resolve_agy_config(cfg, _RESOLVED['agy_catalog'])
         if (cfg_error and resolution_class == 'availability'
-                and cfg.get('panel_fallback') == 'luna' and cfg.get('panel_family') == 'hydrogen'):
+                and cfg.get('panel_fallback') == 'luna' and cfg.get('panel_family') == 'helium'):
             import panel_request
             cfg = panel_request.luna_config(cfg, fallback=True, fallback_from='agy')
             cfg_error = None
@@ -2380,7 +2380,7 @@ def _build_from_config(cfg, cfg_error, do_probe, quota_failed_seats=(), *, revie
                 policy_failures.append('%s failed outside the quota fallback policy' % s['seat'])
             excluded.append({'cli': s['seat'], 'reason': reason})
         kept = survivors
-        if (cfg.get('panel_fallback') == 'luna' and cfg.get('panel_family') == 'hydrogen'
+        if (cfg.get('panel_fallback') == 'luna' and cfg.get('panel_family') == 'helium'
                 and not any(s['adapter'] == 'agy' for s in kept)):
             import panel_request
             fallback_cfg = panel_request.luna_config(cfg, fallback=True, fallback_from='agy')

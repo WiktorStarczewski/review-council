@@ -75,7 +75,7 @@ class AgyHostTests(unittest.TestCase):
         self.assertIn('Adapters `agy`, `codex` and `claude` launch through `rev-seat.sh`.',
                       (dest / 'skills/rev/SKILL.md').read_text())
         self.assertIn('REVIEW_COUNCIL_HOST=agy', (dest / 'skills/stack/SKILL.md').read_text())
-        self.assertIn('hydrogen', (dest / 'skills/rev/SKILL.md').read_text())
+        self.assertIn('helium', (dest / 'skills/rev/SKILL.md').read_text())
         self.assertIn('REVIEW_COUNCIL_HOST=agy', (dest / 'scripts/roster.sh').read_text())
         self.assertIn('REVIEW_COUNCIL_HOST=agy', (dest / 'scripts/stack.sh').read_text())
         for absent in ('.claude-plugin', '.codex-plugin', '.cursor-plugin', 'hooks',
@@ -158,7 +158,7 @@ class AgyHostTests(unittest.TestCase):
         pr = load('panel_request_under_test', LIB / 'panel_request.py')
         self.assertEqual(
             pr.chain_for('agy'),
-            ('hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus'),
+            ('helium', 'luna', 'sonnet', 'sol', 'neon', 'opus'),
         )
         session = self.root / 'sess'
         base = self.root / 'config.json'
@@ -166,9 +166,9 @@ class AgyHostTests(unittest.TestCase):
         cfg_path = pr.write_session(session, 'review branch', base, host='agy')
         cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
         req = json.loads((session / 'panel-request.json').read_text(encoding='utf-8'))
-        self.assertEqual(cfg['agy_models'], ['latest-hydrogen'] * 4)
+        self.assertEqual(cfg['agy_models'], ['latest-helium'] * 4)
         self.assertEqual(cfg['panel_fallback'], 'luna')
-        self.assertEqual(req['chain'], ['hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus'])
+        self.assertEqual(req['chain'], ['helium', 'luna', 'sonnet', 'sol', 'neon', 'opus'])
 
         explicit_neon = pr.write_session(session / 'neon', '2*neon', base, host='agy')
         self.assertEqual(
@@ -176,14 +176,14 @@ class AgyHostTests(unittest.TestCase):
             ['latest-neon', 'latest-neon'],
         )
 
-        # Google ToC compliance: hydrogen/neon and agy_models are forbidden off agy host.
+        # Google ToC compliance: helium/neon and agy_models are forbidden off agy host.
         for host in ('claude', 'codex', 'cursor', 'pi'):
             with self.assertRaises(ValueError, msg=host):
-                pr.session_config({}, pr.parse_panel_request('4*hydrogen'), host=host)
+                pr.session_config({}, pr.parse_panel_request('4*helium'), host=host)
             with self.assertRaises(ValueError, msg=host):
                 pr.session_config({}, pr.parse_panel_request('2*neon'), host=host)
             with self.assertRaises(ValueError, msg=host):
-                pr.session_config({'agy_models': ['latest-hydrogen']},
+                pr.session_config({'agy_models': ['latest-helium']},
                                  pr.parse_panel_request('4*luna'), host=host)
 
     def test_roster_agy_detection_fallback_and_off_host_isolation(self):
@@ -193,9 +193,9 @@ class AgyHostTests(unittest.TestCase):
         agy_shim.write_text(
             '#!/bin/bash\n'
             'if [ "${1:-}" = models ]; then\n'
-            '  printf "gemini-4-hydrogen-low    Gemini 4 Hydrogen (Low)\\n"\n'
-            '  printf "gemini-4-hydrogen-high   Gemini 4 Hydrogen (High)\\n"\n'
-            '  printf "gemini-4-hydrogen-xhigh  Gemini 4 Hydrogen (Extra High)\\n"\n'
+            '  printf "gemini-helium-low    Gemini Helium (Low)\\n"\n'
+            '  printf "gemini-helium-high   Gemini Helium (High)\\n"\n'
+            '  printf "gemini-helium-xhigh  Gemini Helium (Extra High)\\n"\n'
             '  printf "gemini-4-neon-xhigh      Gemini 4 Neon (Extra High)\\n"\n'
             '  exit 0\n'
             'fi\n'
@@ -209,7 +209,7 @@ class AgyHostTests(unittest.TestCase):
         agy_shim.chmod(0o755)
         cfg_file = self.root / 'agy-cfg.json'
         cfg_file.write_text(
-            json.dumps({'agy_models': ['latest-hydrogen', 'latest-neon'],
+            json.dumps({'agy_models': ['latest-helium', 'latest-neon'],
                         'min_labs': 1, 'claude_seats': 0, 'extras': False}),
             encoding='utf-8',
         )
@@ -227,17 +227,17 @@ class AgyHostTests(unittest.TestCase):
             [(s['adapter'], s['lab'], s['model'], s['effort'], bool(s.get('padded')))
              for s in doc['seats']],
             [
-                ('agy', 'google', 'gemini-4-hydrogen-xhigh', 'xhigh', False),
+                ('agy', 'google', 'gemini-helium-xhigh', 'xhigh', False),
                 ('agy', 'google', 'gemini-4-neon-xhigh', 'xhigh', False),
-                ('agy', 'google', 'gemini-4-hydrogen-xhigh', 'xhigh', True),
+                ('agy', 'google', 'gemini-helium-xhigh', 'xhigh', True),
             ],
         )
 
         # Normal mode fallback to luna when agy binary is absent.
         fallback_cfg = self.root / 'agy-fallback.json'
         fallback_cfg.write_text(json.dumps({
-            'panel_mode': 'normal', 'panel_family': 'hydrogen', 'panel_fallback': 'luna',
-            'agy_models': ['latest-hydrogen'] * 2, 'claude_seats': 0,
+            'panel_mode': 'normal', 'panel_family': 'helium', 'panel_fallback': 'luna',
+            'agy_models': ['latest-helium'] * 2, 'claude_seats': 0,
             'extras': False, 'min_labs': 1,
         }), encoding='utf-8')
         codex_cache = self.root / 'models_cache.json'
@@ -276,7 +276,7 @@ class AgyHostTests(unittest.TestCase):
         # Excluding agy with agy_models returns clean exit 6 config refusal (no crash).
         excl_cfg = self.root / 'agy-exclude.json'
         excl_cfg.write_text(
-            json.dumps({'agy_models': ['latest-hydrogen'], 'exclude': ['agy'],
+            json.dumps({'agy_models': ['latest-helium'], 'exclude': ['agy'],
                         'min_labs': 1, 'claude_seats': 0, 'extras': False}),
             encoding='utf-8',
         )
@@ -290,7 +290,7 @@ class AgyHostTests(unittest.TestCase):
 
         # Documented low/medium agy_effort works both with and without agy_models.
         for cfg_payload in (
-            {'agy_models': ['latest-hydrogen'], 'agy_effort': 'low',
+            {'agy_models': ['latest-helium'], 'agy_effort': 'low',
              'min_labs': 1, 'claude_seats': 0, 'extras': False},
             {'agy_effort': 'low', 'min_labs': 1, 'claude_seats': 0, 'extras': False},
         ):
@@ -304,7 +304,7 @@ class AgyHostTests(unittest.TestCase):
             self.assertEqual(eff_out.returncode, 0, eff_out.stdout + eff_out.stderr)
             agy_rows = [s for s in json.loads(eff_out.stdout)['seats'] if s['adapter'] == 'agy']
             self.assertTrue(agy_rows)
-            self.assertTrue(all(s['model'] == 'gemini-4-hydrogen-low' and s['effort'] == 'low'
+            self.assertTrue(all(s['model'] == 'gemini-helium-low' and s['effort'] == 'low'
                                 for s in agy_rows))
 
         # Invalid agy_effort without agy_models and off-host agy_effort both exit 6.
@@ -341,21 +341,21 @@ class AgyHostTests(unittest.TestCase):
         wh_agy = self.load_workhorse('agy')
         self.assertEqual(
             wh_agy.order_for('agy'),
-            ('hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus'),
+            ('helium', 'luna', 'sonnet', 'sol', 'neon', 'opus'),
         )
         rec = wh_agy.resolve_available(
             'agy',
-            hydrogen=('gemini-4-hydrogen-high', 'high'),
+            helium=('gemini-helium-high', 'high'),
             luna=('gpt-5.6-luna', 'high'),
             sonnet={'adapter': 'claude', 'model': 'sonnet', 'effort': 'high'},
             sol=('gpt-5.6-sol', 'high'),
             neon=('gemini-4-neon-high', 'high'),
             opus={'adapter': 'claude', 'model': 'opus', 'effort': 'high'},
         )
-        self.assertEqual(rec['family'], 'hydrogen')
+        self.assertEqual(rec['family'], 'helium')
         self.assertEqual(
             rec['available'],
-            ['hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus'],
+            ['helium', 'luna', 'sonnet', 'sol', 'neon', 'opus'],
         )
         plan_spec = wh_agy.launch_spec(rec, 'plan', self.root, self.root,
                                        self.root / 'prompt.md')
@@ -368,10 +368,10 @@ class AgyHostTests(unittest.TestCase):
             wh_agy.launch_spec(rec, 'review', self.root, self.root,
                                self.root / 'prompt.md', out=self.root / 'out.json')
 
-        # Off-agy host must refuse hydrogen/neon workhorses and never run agy in _run_exec.
+        # Off-agy host must refuse helium/neon workhorses and never run agy in _run_exec.
         for host in ('claude', 'codex', 'cursor', 'pi'):
             with self.assertRaises(ValueError, msg=host):
-                wh_agy.resolve_available(host, hydrogen=('gemini-4-hydrogen-high', 'high'))
+                wh_agy.resolve_available(host, helium=('gemini-helium-high', 'high'))
             with self.assertRaises(ValueError, msg=host):
                 wh_agy.resolve_available(host, neon=('gemini-4-neon-high', 'high'))
 
@@ -383,7 +383,7 @@ class AgyHostTests(unittest.TestCase):
                  'effort': 'high', 'extra': False}]
         (session / 'roster.json').write_text(json.dumps({'seats': rows}), encoding='utf-8')
         cands = {
-            'hydrogen': {'adapter': 'agy', 'model': 'gemini-4-hydrogen-high', 'effort': 'high', 'lab': 'google'},
+            'helium': {'adapter': 'agy', 'model': 'gemini-helium-high', 'effort': 'high', 'lab': 'google'},
             'luna': {'adapter': 'codex', 'model': 'gpt-5.6-luna', 'effort': 'high', 'lab': 'openai'},
             'sonnet': {'adapter': 'claude', 'model': 'sonnet', 'effort': 'high', 'lab': 'anthropic'},
             'sol': {'adapter': 'codex', 'model': 'gpt-5.6-sol', 'effort': 'high', 'lab': 'openai'},
@@ -401,8 +401,8 @@ class AgyHostTests(unittest.TestCase):
             self.assertEqual(wh_agy._run_exec(plan_spec_out), 1)
             esc_path = session / 'escalation.json'
             esc_path.write_text(json.dumps({
-                'version': 1, 'family': 'hydrogen', 'seat': 'escalate-hydrogen',
-                'lab': 'google', 'adapter': 'agy', 'model': 'gemini-4-hydrogen-high',
+                'version': 1, 'family': 'helium', 'seat': 'escalate-helium',
+                'lab': 'google', 'adapter': 'agy', 'model': 'gemini-helium-high',
                 'effort': 'high', 'extra': False,
             }), encoding='utf-8')
             with self.assertRaises(ValueError):
@@ -412,14 +412,14 @@ class AgyHostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wh_agy.advance(session)
 
-        # Evidence replacement helpers refuse agy/hydrogen/neon off REVIEW_COUNCIL_HOST=agy.
+        # Evidence replacement helpers refuse agy/helium/neon off REVIEW_COUNCIL_HOST=agy.
         ev = load('rev_evidence_under_test', SCRIPTS / 'rev-evidence.py')
         ev_sess = self.root / 'ev-session'
         ev_sess.mkdir()
         (ev_sess / 'workhorse.json').write_text(json.dumps(rec), encoding='utf-8')
         (ev_sess / 'panel-request.json').write_text(json.dumps({
             'version': 1, 'host': 'agy',
-            'chain': ['hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus'],
+            'chain': ['helium', 'luna', 'sonnet', 'sol', 'neon', 'opus'],
         }), encoding='utf-8')
         repair_manifest = {
             'phase': 'repair',
@@ -432,13 +432,55 @@ class AgyHostTests(unittest.TestCase):
         with patch.dict(os.environ, {'REVIEW_COUNCIL_HOST': 'agy'}, clear=False):
             self.assertEqual(
                 ev.session_chain(ev_sess),
-                ('hydrogen', 'luna', 'sonnet', 'sol', 'neon', 'opus'),
+                ('helium', 'luna', 'sonnet', 'sol', 'neon', 'opus'),
             )
             self.assertEqual(ev.replacement_executor_row(repair_manifest)['family'], 'neon')
         with patch.dict(os.environ, {'REVIEW_COUNCIL_HOST': 'claude'}, clear=False):
             self.assertEqual(ev.session_chain(ev_sess), ('luna', 'sonnet', 'sol', 'opus'))
             with self.assertRaises(ValueError):
                 ev.replacement_executor_row(repair_manifest)
+
+    def test_agy_helium_unversioned_sorting_and_retired_hydrogen_rejected(self):
+        roster_mod = self.load_roster('agy')
+        catalog_text = (
+            'gemini-helium-xhigh     Gemini Helium (XHigh)\n'
+            'gemini-helium-high      Gemini Helium (High)\n'
+            'gemini-4-neon-xhigh     Gemini Neon (XHigh)\n'
+            'gemini-5-helium-xhigh   Gemini 5 Helium (XHigh)\n'
+        )
+        listed = roster_mod.parse_agy_models(catalog_text)
+        self.assertEqual(
+            roster_mod.select_agy_model(listed, 'helium', 'xhigh'),
+            ('gemini-5-helium-xhigh', 'xhigh'),
+        )
+        unversioned = roster_mod.parse_agy_models(
+            'gemini-helium-xhigh  Gemini Helium (XHigh)\n'
+            'gemini-helium-high   Gemini Helium (High)\n'
+            'gemini-4-neon-xhigh  Gemini Neon (XHigh)\n'
+        )
+        self.assertEqual(
+            roster_mod.select_agy_model(unversioned, 'helium', 'xhigh'),
+            ('gemini-helium-xhigh', 'xhigh'),
+        )
+        self.assertEqual(
+            roster_mod.select_agy_model(unversioned, 'neon', 'xhigh'),
+            ('gemini-4-neon-xhigh', 'xhigh'),
+        )
+        # Retired hydrogen selectors and slugs are rejected as config errors.
+        pr = load('panel_request_retired', LIB / 'panel_request.py')
+        self.assertIsNone(pr.parse_panel_request('4*hydrogen'))
+        for bad in ('latest-hydrogen', 'gemini-4-hydrogen-xhigh'):
+            _, err, cause = roster_mod.resolve_agy_config({'agy_models': [bad]}, (unversioned, None))
+            self.assertEqual(cause, 'config', bad)
+            self.assertTrue(err, bad)
+        wh = self.load_workhorse('agy')
+        with self.assertRaises(ValueError):
+            wh.validate_record({
+                'version': 1, 'host': 'agy', 'family': 'hydrogen',
+                'available': ['hydrogen'], 'reason': 'host agy; selected hydrogen',
+                'lab': 'google', 'seat': 'workhorse', 'adapter': 'agy',
+                'model': 'gemini-4-hydrogen-high', 'effort': 'high',
+            })
 
     def test_seat_adapter_read_audit_and_usage_end_to_end(self):
         usage = load('usage_under_test', LIB / 'usage.py')
@@ -455,7 +497,7 @@ class AgyHostTests(unittest.TestCase):
         roster = {
             'seats': [{
                 'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
-                'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False,
+                'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False,
             }]
         }
         (session / 'roster.json').write_text(json.dumps(roster), encoding='utf-8')
@@ -465,7 +507,7 @@ class AgyHostTests(unittest.TestCase):
             'findings': [],
         }
         stream_events = [
-            {'event': 'init', 'init': {'model': 'gemini-4-hydrogen-xhigh'}},
+            {'event': 'init', 'init': {'model': 'gemini-helium-xhigh'}},
             {'event': 'step_update', 'step_update': {
                 'step_type': 'tool', 'step_index': 2, 'state': 'ACTIVE',
                 'tool_name': 'run_command',
@@ -593,7 +635,7 @@ class AgyHostTests(unittest.TestCase):
         agy_roster_bin.mkdir()
         (agy_roster_bin / 'agy').write_text(
             '#!/bin/bash\n'
-            '[ "${1:-}" = models ] && { printf "gemini-4-hydrogen-xhigh  H\\n"; exit 0; }\n'
+            '[ "${1:-}" = models ] && { printf "gemini-helium-xhigh  H\\n"; exit 0; }\n'
             'echo "1.5.15"\n',
             encoding='utf-8',
         )
@@ -729,7 +771,7 @@ class AgyHostTests(unittest.TestCase):
         # 1) Pure agy panel with >16 KiB patch, >10 KiB source context, and >10 KiB required range.
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         ev, repo, session, manifest_path, manifest, _ = self._prepare_evidence_fixture(
@@ -762,11 +804,11 @@ class AgyHostTests(unittest.TestCase):
         # 2) Mixed panel (agy + codex) on the same patch keeps distinct patch_sets and validates.
         mixed_seats = [
             {'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
             {'seat': 'codex-luna', 'lab': 'openai', 'adapter': 'codex',
              'model': 'gpt-5.6-luna', 'effort': 'xhigh', 'extra': False},
             {'seat': 'agy-2', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
         ]
         ev_mix, _repo_m, sess_m, mpath_m, man_mix, _ = self._prepare_evidence_fixture(
             'mixed', mixed_seats, patch_bytes_target=20000, patch_chunks_mode='auto',
@@ -802,11 +844,11 @@ class AgyHostTests(unittest.TestCase):
         # ~12 KiB in <240 short lines: agy switches to chunks, codex stays in windows.
         seats = [
             {'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
             {'seat': 'codex-luna', 'lab': 'openai', 'adapter': 'codex',
              'model': 'gpt-5.6-luna', 'effort': 'xhigh', 'extra': False},
             {'seat': 'agy-2', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
         ]
         ev, _repo, _session, mpath, manifest, _ = self._prepare_evidence_fixture(
             'auto-mode', seats, patch_chunks_mode='auto', short_lines=True,
@@ -818,7 +860,7 @@ class AgyHostTests(unittest.TestCase):
     def test_agy_read_audit_valid_under_10kib_run_command_truncation(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -963,7 +1005,7 @@ class AgyHostTests(unittest.TestCase):
 
     def _build_fake_agy_events(self, repo, read_cmds, *, simulate_truncation=False,
                                output_transform=None):
-        events = [{'event': 'init', 'init': {'model': 'gemini-4-hydrogen-xhigh'}}]
+        events = [{'event': 'init', 'init': {'model': 'gemini-helium-xhigh'}}]
         for idx, cmd in enumerate(read_cmds, 1):
             events.append({'event': 'step_update', 'step_update': {
                 'step_type': 'tool', 'step_index': idx, 'state': 'ACTIVE',
@@ -1059,7 +1101,7 @@ class AgyHostTests(unittest.TestCase):
 
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         ev_a, repo_a, sess_a, mpath_a, man_a, env_a = self._prepare_nav_overflow_fixture(
@@ -1080,11 +1122,11 @@ class AgyHostTests(unittest.TestCase):
 
         mixed_seats = [
             {'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
             {'seat': 'codex-luna', 'lab': 'openai', 'adapter': 'codex',
              'model': 'gpt-5.6-luna', 'effort': 'xhigh', 'extra': False},
             {'seat': 'agy-2', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
         ]
         ev_m, _repo_m, sess_m, mpath_m, _man_m, _env_m = self._prepare_nav_overflow_fixture(
             'nav-mixed', mixed_seats,
@@ -1124,7 +1166,7 @@ class AgyHostTests(unittest.TestCase):
     def test_agy_pty_crcrlf_line_endings_pass_byte_exact_audit(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_nav_overflow_fixture(
@@ -1212,7 +1254,7 @@ class AgyHostTests(unittest.TestCase):
     def test_agy_multi_window_evidence_index_reads_credit_post_index_source_after_completion(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_nav_overflow_fixture(
@@ -1391,7 +1433,7 @@ class AgyHostTests(unittest.TestCase):
     def test_agy_prompts_cap_source_windows_at_100_lines(self):
         seats = [
             {'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
             {'seat': 'claude-1', 'lab': 'anthropic', 'adapter': 'claude',
              'model': 'sonnet', 'effort': 'max', 'extra': False},
             {'seat': 'codex-luna', 'lab': 'openai', 'adapter': 'codex',
@@ -1558,8 +1600,8 @@ class AgyHostTests(unittest.TestCase):
         (session / 'files.txt').write_text('src/mod.py\n', encoding='utf-8')
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         seats = [{
-            'seat': 'gemini-hydrogen', 'lab': 'google', 'adapter': 'agy',
-            'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False,
+            'seat': 'gemini-helium', 'lab': 'google', 'adapter': 'agy',
+            'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False,
         }]
         (session / 'roster.json').write_text(json.dumps({'seats': seats}), encoding='utf-8')
         plan_path = session / 'r1p-source-plan.md'
@@ -1579,8 +1621,8 @@ class AgyHostTests(unittest.TestCase):
         os.environ['REV_SOURCE_CONTEXT'] = '0'
         try:
             args = argparse.Namespace(
-                session=str(session), label='1p', phase='plan', full_seat='gemini-hydrogen',
-                assignment=['gemini-hydrogen=plan-completeness'], seat=None, parent_assignment=None,
+                session=str(session), label='1p', phase='plan', full_seat='gemini-helium',
+                assignment=['gemini-helium=plan-completeness'], seat=None, parent_assignment=None,
                 head=None, plan=str(plan_path), plan_sha256=plan_sha,
                 numeric_round=None, numeric_minimum=None, numeric_panel=None,
                 pr_progress_from=None, pr_progress_head=None, pr_progress_live_head=None,
@@ -1601,21 +1643,21 @@ class AgyHostTests(unittest.TestCase):
         manifest, _mh = ev.validated_manifest(
             mpath, fresh=False, offline=False, replay_plan_searches=True,
         )
-        self.assertEqual(manifest['source_context']['seats']['gemini-hydrogen']['mandatory_source_windows'], [
+        self.assertEqual(manifest['source_context']['seats']['gemini-helium']['mandatory_source_windows'], [
             {'path': 'src/big.py', 'line_start': 1, 'line_end': 220},
             {'path': 'src/mod.py', 'line_start': 1, 'line_end': 1},
         ])
         self.assertEqual(ev.read_line_limit('agy'), 100)
 
         tampered = json.loads(mpath.read_text(encoding='utf-8'))
-        tampered['source_context']['seats']['gemini-hydrogen']['mandatory_source_windows'][0]['line_end'] = 149
+        tampered['source_context']['seats']['gemini-helium']['mandatory_source_windows'][0]['line_end'] = 149
         mpath.write_text(json.dumps(tampered), encoding='utf-8')
         with self.assertRaises(ValueError):
             ev.validated_manifest(mpath, fresh=False, offline=False, replay_plan_searches=True)
         self.assertEqual(ev.read_line_limit('agy'), 100)
 
     def _build_agy_events_with_failures(self, repo, steps):
-        events = [{'event': 'init', 'init': {'model': 'gemini-4-hydrogen-xhigh'}}]
+        events = [{'event': 'init', 'init': {'model': 'gemini-helium-xhigh'}}]
         for idx, item in enumerate(steps, 1):
             sandbox_notice = False
             no_output = False
@@ -1688,7 +1730,7 @@ class AgyHostTests(unittest.TestCase):
     def _prepare_agy_typo_fixture(self, name):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -1889,7 +1931,7 @@ class AgyHostTests(unittest.TestCase):
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         (session / 'roster.json').write_text(json.dumps({'seats': seats}), encoding='utf-8')
@@ -2084,7 +2126,7 @@ else:
     def test_agy_seat_resumes_once_on_truncated_source_target_and_filters_replayed_steps(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -2175,7 +2217,7 @@ else:
     def test_agy_seat_clears_stale_output_when_turn2_fails_or_leaves_gaps(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -2193,7 +2235,7 @@ else:
         # 1) Turn 2 exits 0 with non-SUCCESS result (no $TURN2_OUT): Turn 1 $OUT must be cleared
         # and rev-seat must exit 2 instead of auditing stale Turn-1 findings.
         err_stream = (
-            json.dumps({'event': 'init', 'init': {'model': 'gemini-4-hydrogen-xhigh'}}) + '\n'
+            json.dumps({'event': 'init', 'init': {'model': 'gemini-helium-xhigh'}}) + '\n'
             + json.dumps({'event': 'result', 'result': {
                 'conversation_id': 'conv-stale-0', 'status': 'ERROR',
                 'is_error': True, 'num_turns': 2,
@@ -2386,7 +2428,7 @@ else:
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         (session / 'roster.json').write_text(json.dumps({'seats': seats}), encoding='utf-8')
@@ -2418,7 +2460,7 @@ else:
     def test_agy_seat_resumes_once_on_missing_tail_source_segment(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -2464,7 +2506,7 @@ else:
     def test_agy_seat_skips_resume_on_incomplete_proof_or_fatal_command(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         _ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -2597,7 +2639,7 @@ else:
     def test_parent_dir_typo_on_authorized_artifact_and_security_negatives(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         # Nest session under long UUID-like and medium parent directories to test both thresholds.
@@ -2678,7 +2720,7 @@ else:
 
     def test_agy_repository_read_budget_multiplier_and_codex_turn_limit(self):
         limits = load('review_limits_agy_budget', LIB / 'review_limits.py')
-        for slug in ('gemini-4-hydrogen-xhigh', 'gemini-4-neon-high', 'google/gemini-4.5-hydrogen-max'):
+        for slug in ('gemini-helium-xhigh', 'gemini-4-neon-high', 'google/gemini-4.5-helium-max', 'gemini-4-hydrogen-xhigh'):
             self.assertEqual(limits.repository_read_budget_multiplier_for_model(slug), 12, slug)
             self.assertEqual(limits.repository_refutation_call_reserve_for_model(slug), 48, slug)
             self.assertEqual(limits.repository_expansion_call_limit_for_seat(True, {'path': 'a.py'}, slug), 192, slug)
@@ -2735,7 +2777,7 @@ else:
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         (session / 'roster.json').write_text(json.dumps({'seats': agy_seats}), encoding='utf-8')
@@ -2793,7 +2835,7 @@ else:
     def test_agy_legacy_unscaled_manifest_validation_and_audit_compat(self):
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 4)
         ]
         ev, repo, session, manifest_path, manifest, env = self._prepare_evidence_fixture(
@@ -2849,7 +2891,7 @@ else:
     def test_mixed_agy_and_luna_manifest_and_legacy_compat(self):
         mixed_seats = [
             {'seat': 'agy-1', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False},
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False},
             {'seat': 'luna-1', 'lab': 'openai', 'adapter': 'codex',
              'model': 'gpt-6-luna', 'effort': 'xhigh', 'extra': False},
             {'seat': 'agy-2', 'lab': 'google', 'adapter': 'agy',
@@ -2941,7 +2983,7 @@ else:
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 5)
         ]
         (session / 'roster.json').write_text(json.dumps({'seats': agy_seats}), encoding='utf-8')
@@ -3105,7 +3147,7 @@ else:
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 5)
         ]
         roster = {'seats': agy_seats}
@@ -3267,7 +3309,7 @@ else:
         (session / 'untracked.txt').write_text('', encoding='utf-8')
         agy_seats = [
             {'seat': f'agy-{i}', 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for i in range(1, 5)
         ]
         roster = {'seats': agy_seats}

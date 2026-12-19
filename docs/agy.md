@@ -1,7 +1,7 @@
 # Antigravity (agy) setup
 
 Council's native Antigravity package provides `rev` and `stack` for `agy` and runs
-Gemini `hydrogen` and `neon` reviewer and workhorse seats exclusively when
+Gemini `helium` and `neon` reviewer and workhorse seats exclusively when
 orchestrating from Antigravity (`REVIEW_COUNCIL_HOST=agy`).
 
 ## Install
@@ -45,13 +45,13 @@ hooks (`.claude-plugin`, `.codex-plugin`, `.cursor-plugin`, `hooks`) are omitted
 When running from Antigravity (`REVIEW_COUNCIL_HOST=agy`):
 
 - The current Gemini model in your `agy` session orchestrates the review loop.
-- The normal default panel seats four Gemini `hydrogen` reviewers via `agy`,
-  falling back to four Codex Luna seats if `hydrogen` is unavailable.
+- The normal default panel seats four Gemini `helium` reviewers via `agy`,
+  falling back to four Codex Luna seats if `helium` is unavailable.
 - `high effort` still selects two Codex Sol seats and two Claude Opus seats.
-- Explicit requests support `N*hydrogen`, `N*neon`, `N*luna`, `N*sol`, `N*terra`.
+- Explicit requests support `N*helium`, `N*neon`, `N*luna`, `N*sol`, `N*terra`.
 - The workhorse and review escalation chain is:
-  `hydrogen -> luna -> sonnet -> sol -> neon -> opus`.
-- `hydrogen` and `neon` models through `agy` are strictly refused on all other
+  `helium -> luna -> sonnet -> sol -> neon -> opus`.
+- `helium` and `neon` models through `agy` are strictly refused on all other
   hosts (`claude`, `codex`, `cursor`, `pi`) across roster building, panel
   requests, workhorse escalation, `rev-seat.sh`, and `seats.d/agy.sh` to respect
   Google Terms of Service.
@@ -93,7 +93,7 @@ expansion budget. Evidence preparation (`rev-evidence.py`) uses that same 100-li
 `agy` source-window limit when sizing mandatory cluster windows, capacity budgets, and
 automatic plan-source promotions. Because each `agy` window reads at most 100 lines
 (half of Codex's 200-line source reads) inside a 1M-token context window, `agy`
-`hydrogen` and `neon` seats receive a 12× repository read-budget multiplier (`192`
+`helium` and `neon` seats receive a 12× repository read-budget multiplier (`192`
 expansion / `144` mandatory with a target; `240` expansion / `192` mandatory without
 a target), matching Codex Luna's line-coverage budget without failing on small read
 limits.
