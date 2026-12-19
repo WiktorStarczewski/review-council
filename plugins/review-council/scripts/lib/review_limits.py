@@ -10,7 +10,7 @@ MANDATORY_REPOSITORY_READ_LIMIT = (
     REPOSITORY_EXPANSION_CALL_LIMIT - REPOSITORY_REFUTATION_CALL_RESERVE
 )
 LUNA_REPOSITORY_READ_BUDGET_MULTIPLIER = 6
-AGY_MODEL_RE = re.compile(r'^gemini-\d+(?:\.\d+)?-(?:hydrogen|neon)-(?:low|medium|high|xhigh|max)$')
+AGY_MODEL_RE = re.compile(r'^gemini-(?:\d+(?:\.\d+)?-)?(?:helium|hydrogen|neon)-(?:low|medium|high|xhigh|max)$')
 # Antigravity reads are capped at 100 lines per call (half of Codex's 200-line source reads),
 # so scale its repository read budget by 12x to match Luna's line coverage on a 1M window.
 AGY_REPOSITORY_READ_BUDGET_MULTIPLIER = (

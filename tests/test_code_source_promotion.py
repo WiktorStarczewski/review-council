@@ -790,7 +790,7 @@ class CodeSourcePromotionTests(unittest.TestCase):
         fixture.write(fixture_path, '{"items":["' + ('x' * 25000) + '"]}\n')
         agy_seats = [
             {'seat': seat, 'lab': 'google', 'adapter': 'agy',
-             'model': 'gemini-4-hydrogen-xhigh', 'effort': 'xhigh', 'extra': False}
+             'model': 'gemini-helium-xhigh', 'effort': 'xhigh', 'extra': False}
             for seat in ('sol', 'second', 'third', 'fourth')
         ]
         (fixture.session / 'roster.json').write_text(json.dumps({'seats': agy_seats}))

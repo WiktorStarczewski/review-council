@@ -98,8 +98,8 @@ curl -fsSL https://raw.githubusercontent.com/WiktorStarczewski/review-council/ma
 Start a new `agy` session. The command builds the native Antigravity bundle and
 installs it at `~/.gemini/config/plugins/review-council`. [Antigravity setup](docs/agy.md)
 covers checkout installs, stream-audited `agy` seats, and the Antigravity chain
-(`hydrogen -> luna -> sonnet -> sol -> neon -> opus`, defaulting normal panels to four
-`hydrogen` seats with fallback to Luna). Gemini `hydrogen` and `neon` seats through `agy`
+(`helium -> luna -> sonnet -> sol -> neon -> opus`, defaulting normal panels to four
+`helium` seats with fallback to Luna). Gemini `helium` and `neon` seats through `agy`
 are strictly restricted to Antigravity sessions (`REVIEW_COUNCIL_HOST=agy`) and never run
 from other harnesses.
 

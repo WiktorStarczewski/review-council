@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.12
+
+- Replace retired Antigravity (`agy`) Gemini `hydrogen` seats with `helium` across the default normal panel (`4*helium` with Luna fallback), explicit `N*helium` panel requests, `agy_models` (`latest-helium`), the workhorse/escalation chain (`helium -> luna -> sonnet -> sol -> neon -> opus`), and generated Antigravity skills and docs.
+- Support both unversioned (`gemini-helium-<effort>`) and versioned (`gemini-<gen>-(helium|neon)-<effort>`) Antigravity Gemini slugs in `AGY_MODEL_RE`, `parse_agy_models`, and `review_limits.is_agy_model` (preserving 12× repository read-budget validation compatibility for historical `gemini-4-hydrogen-*` manifests).
+
 ## 0.11.11
 
 - Preserve binary detection on oversized Git blobs (`OVERSIZED_BINARY_BLOB`) via streaming UTF-8 and NUL inspection in `Repository.iter_blobs`, treat them as opaque in `plan_source_context`, and guard `review_origin` against opaque and oversized blobs.

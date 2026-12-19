@@ -441,7 +441,7 @@ def replacement_root_manifest(session, manifest, fresh=False, seen=None, offline
 
 
 def session_chain(session):
-    """Normal replacement chain for this session, including hydrogen/neon only on agy."""
+    """Normal replacement chain for this session, including helium/neon only on agy."""
     if os.environ.get('REVIEW_COUNCIL_HOST') != 'agy':
         return WORKHORSE_CHAIN
     try:
@@ -4875,7 +4875,7 @@ def family_context_budget(family, roster):
     """The context one chain family may fill, from its roster row or else the Codex catalog."""
     if family in ('sonnet', 'opus'):
         return context_budget.seat_budget_tokens('claude', family)
-    if family in ('hydrogen', 'neon'):
+    if family in ('helium', 'neon'):
         return context_budget.seat_budget_tokens('agy', family)
     row = next((row for row in roster['seats'] if roster_family(row) == family), None)
     if row is not None:

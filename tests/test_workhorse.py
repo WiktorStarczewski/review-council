@@ -530,17 +530,17 @@ print('## C-01')
 
     def test_holds_assignment_scales_repository_read_limit_for_agy_models(self):
         load_record = {'reads': 105, 'target': None, 'tokens': None}
-        self.assertTrue(self.workhorse.holds_assignment(load_record, 'agy', 'gemini-4-hydrogen-xhigh'))
+        self.assertTrue(self.workhorse.holds_assignment(load_record, 'agy', 'gemini-helium-xhigh'))
         self.assertTrue(self.workhorse.holds_assignment(load_record, 'agy', 'gemini-4-neon-xhigh'))
         self.assertFalse(self.workhorse.holds_assignment(load_record, 'codex', 'gpt-6-luna'))
         self.assertFalse(self.workhorse.holds_assignment(load_record, 'codex', 'gpt-6-sol'))
         self.assertTrue(self.workhorse.holds_assignment(
-            {'reads': 144, 'target': 'src/a.py', 'tokens': None}, 'agy', 'gemini-4-hydrogen-xhigh',
+            {'reads': 144, 'target': 'src/a.py', 'tokens': None}, 'agy', 'gemini-helium-xhigh',
         ))
         self.assertFalse(self.workhorse.holds_assignment(
-            {'reads': 145, 'target': 'src/a.py', 'tokens': None}, 'agy', 'gemini-4-hydrogen-xhigh',
+            {'reads': 145, 'target': 'src/a.py', 'tokens': None}, 'agy', 'gemini-helium-xhigh',
         ))
         self.assertFalse(self.workhorse.holds_assignment(
-            {'reads': 193, 'target': None, 'tokens': None}, 'agy', 'gemini-4-hydrogen-xhigh',
+            {'reads': 193, 'target': None, 'tokens': None}, 'agy', 'gemini-helium-xhigh',
         ))
 
